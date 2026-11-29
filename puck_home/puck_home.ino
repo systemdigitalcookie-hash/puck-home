@@ -66,7 +66,7 @@ static void check_update() {
 }
 
 static void net_task(void *) {
-  // saved networks first (strongest in range), WiFiManager portal "Puck-Home-Setup" only as the fallback
+  // saved networks first (strongest in range). No boot portal — Settings > Wi-Fi does the scan/join.
   bool online = wn_boot(AP_NAME, status_txt, sizeof status_txt);
   if (online) { wn_time_once(); snprintf(status_txt, sizeof status_txt, "Online"); check_update(); }   // check on boot
   for (;;) {
@@ -227,7 +227,7 @@ void setup() {
   settings_load();   // volume, mic gain, brightness from NVS (before rec_init so the gain applies)
   rec_init();
   sb_init();
-  xTaskCreate(net_task, "net", 12288, NULL, 1, NULL);
+  xTaskCreate(net_task, "net", 16384, NULL, 1, NULL);
 }
 
 void loop() {

@@ -1,6 +1,6 @@
 // ================= Wi-Fi networks: saved list (NVS, max 5), background scan, connect with fallback =================
 // Runs on the net task. The UI only posts requests (wn_req_*) and reads results when the state says "done".
-// WiFiManager's portal is only the fallback when no saved network can be reached at boot.
+// Connecting at boot uses the saved list only; the Settings > Wi-Fi page handles a blank NVS.
 #pragma once
 #include <WiFi.h>
 #include <Preferences.h>
@@ -151,17 +151,23 @@ static void wn_time_once() {
   configTime(0, 0, "pool.ntp.org", "time.google.com");   // cert validation needs correct time
   for (int i = 0; i < 40 && time(nullptr) < 1700000000; i++) delay(250);
 }
-// boot: saved networks first (strongest), then the WiFiManager portal as the fallback. True if online.
+// boot: try saved networks (strongest in range). Never block on WiFiManager —
+// autoConnect() with a fresh NVS starts the config portal on the net task and
+// has crashed this puck (InstructionFetchError, backtrace corrupted), so
+// Settings > Wi-Fi stayed on "Scanning..." forever. The in-app picker is enough.
 static bool wn_boot(const char *ap, char *status, size_t n) {
+  (void)ap;
   WiFi.onEvent(wn_on_event);
   wn_load(); wn_import_driver_creds();
   snprintf(status, n, "Connecting Wi-Fi...");
+  Serial.printf("[wifi] boot: %d saved network(s)\n", wn_nsaved);
   if (wn_auto_connect()) return true;
-  WiFiManager wm; wm.setConfigPortalTimeout(180);
-  snprintf(status, n, "WiFi: join AP %s", ap);
-  if (wm.autoConnect(ap)) { wn_remember(WiFi.SSID().c_str(), WiFi.psk().c_str()); return true; }
+  // Leave STA so a Settings > Wi-Fi scan can run immediately. Do not start a
+  // blocking (or even non-blocking) config portal on this 16 KB net task.
   WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false, false);
   snprintf(status, n, "Not connected - Settings > Wi-Fi");
+  Serial.printf("[wifi] not connected; use Settings > Wi-Fi (no boot portal)\n");
   return false;
 }
 // net task loop: serve UI requests. Returns true when the connection changed to online.
