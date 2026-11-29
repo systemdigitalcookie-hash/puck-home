@@ -89,6 +89,7 @@ Waveshare's wiki and example code: <https://github.com/waveshareteam/ESP32-S3-To
 - If updates stop working years from now, the HTTPS root certificates in `certs.h` may have expired. Ask an AI to refresh them.
 
 ## Changes
+- **v11**: Settings > Wi-Fi works on a fresh device (no saved network). v10 could crash in WiFiManager's boot portal on a blank NVS, leaving the page on "Scanning..." and never starting a usable AP. Boot now only tries saved networks and leaves scanning to the in-app list; OTA URLs and certs are unchanged.
 - **v10**: OTA/TLS uses PSRAM for mbedTLS and LVGL widget memory, so Check update works on the device (v8/v9 ran out of internal RAM: tls -32512, ~30K). URLs, certs and the update flow are unchanged. A puck already on v8 cannot self-update and needs a one-time USB flash of this merged.bin.
 - **v9**: Character faces on the Yofu tile (Kawaii — the original v5–v7 plush face — plus Wisp, Berry and Night Mode; 4 expressions each). Swipe up/down cycles Consent/Listening, the 12:15 demo clock, then the characters; tap changes the expression. When recording stops, Mic off shows for about 1.5 s and then returns to "Can I listen?". OTA and Wi-Fi are unchanged.
 - **v8**: Yofu face flow as the start page (consent, listening with real recorder capture, mic off, fixed 12:15 PM demo time). Swipe left for the Recorder list, right for Clock and Settings. OTA and Wi-Fi are unchanged.
