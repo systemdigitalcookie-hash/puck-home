@@ -1,4 +1,4 @@
-// Puck Home: Recorder, Face (start page), Clock, Settings. OTA from GitHub releases.
+// Puck Home: Recorder, Yofu face flow (start), Clock, Settings. OTA from GitHub releases.
 // AI/beginners: read AGENTS.md before editing. Keep the OTA code (check_update / net_task) intact.
 #include "Display_ST77916.h"
 #include "LVGL_Driver.h"
@@ -116,7 +116,7 @@ static void fmt_dur(char *out, size_t n, uint32_t s) {
 }
 
 // ================= UI (edit / extend this part to build your own app) =================
-// Pages (swipe left/right): 0 Recorder, 1 Face (start page), 2 Clock, 3 Settings
+// Pages (swipe left/right): 0 Recorder, 1 Yofu face (start: consent/listen/micoff; swipe up/down for 12:15), 2 Clock, 3 Settings
 static lv_obj_t *tv, *dots[4], *lbl_clock, *lbl_date, *lbl_wifi, *lbl_stat;
 #define NPAGES 4
 #define PG_REC 0
@@ -128,6 +128,7 @@ static bool lock_rec = false;   // no page swipes while recording / saving
 static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLLABLE); else lv_obj_add_flag(tv, LV_OBJ_FLAG_SCROLLABLE); }
 #include "recorder_ui.h"
 #include "settings_ui.h"
+#include "yofu_ui.h"
 #include "screen_btn.h"
 
 // v6 screen button (BOOT): short press = screen off/on, long press = close whatever is open and go to the face page
@@ -136,11 +137,10 @@ static void btn_home() {
   if (rd) rd_close();                                // recording detail (stops playback)
   sub_close();                                       // Settings sub-screen, Wi-Fi picker/keyboard, mic test
   if (ru == RU_ERROR) ru_set(RU_READY);
-  if (!lock_rec) lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);   // a running recording keeps its page
-}
-
-static void build_face(lv_obj_t *t) {   // Start page: only the original plush face, no other UI
-  theme_face(t);
+  if (!lock_rec) {
+    yofu_home();
+    lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);   // a running recording keeps its page
+  }
 }
 
 static void build_clock(lv_obj_t *t) {   // Li Li's clock page: big soft clock, bunny ears, hearts and a bow
@@ -193,7 +193,7 @@ static void build_ui() {
   theme_ring();         // dotted pink border ring (theme.h)
   theme_set_ring(false);
   ru_build(t0);         // recorder + recent recordings (recorder_ui.h)
-  build_face(t1);
+  yofu_build(t1);
   build_clock(t2);
   settings_build(t3);   // Sound, Microphone, Display, Storage, Wi-Fi, Battery, About (settings_ui.h)
   lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);
@@ -237,7 +237,11 @@ void loop() {
   bool settled = sx % 360 == 0;
   ui_settled = settled;
   static bool want_slow = false;
-  if (now - last_fast >= 33) { last_fast = now; ru_tick(now); sub_tick(); }   // ~30 Hz
+  if (now - last_fast >= 33) {
+    last_fast = now; ru_tick(now); sub_tick();
+    int yp = (sx + 180) / 360; if (yp < 0) yp = 0; if (yp > NPAGES - 1) yp = NPAGES - 1;
+    yofu_tick(now, yp);
+  }   // ~30 Hz
   if (now - last_ui >= 100) {
     last_ui = now;
     int page = (sx + 180) / 360; if (page < 0) page = 0; if (page > NPAGES - 1) page = NPAGES - 1;
