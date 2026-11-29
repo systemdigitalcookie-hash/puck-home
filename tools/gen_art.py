@@ -75,8 +75,10 @@ def ears(w=96, h=62, inner=False):
 # Generic plush-bunny features: wide round eyes, pink rounded-triangle nose,
 # two-curve Y mouth. Not a branded character (no ω mouth, no hatched blush, no ears).
 FACE = 360
-EYE_R, EYES_Y, EYES_SPREAD = 28, 152, 82
-HI_R, HI_DX, HI_DY = 8, -9, -9
+# Kawaii face eyes: ~18% larger than the original v5–v7 28px (highlights scale with them).
+# Spread nudges out so the gap between the eyes stays balanced.
+EYE_R, EYES_Y, EYES_SPREAD = 33, 152, 87
+HI_R, HI_DX, HI_DY = 9.44, -10.62, -10.62
 NOSE_X, NOSE_Y, NOSE_W, NOSE_H = 180, 199, 20, 16
 MOUTH_Y = 213
 BLUSH_SPREAD, BLUSH_Y, BLUSH_EW, BLUSH_EH = 108, 200, 46, 30
