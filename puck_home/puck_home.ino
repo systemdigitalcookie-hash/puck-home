@@ -16,6 +16,7 @@
 #include "ui_style.h"
 #include "version.h"
 #include "certs.h"
+#include "mem_psram.h"
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);   // v4: was 8 KB; LVGL event chains run on loopTask
 
@@ -42,6 +43,7 @@ static void check_update() {
   if (rec.state != REC_IDLE) { snprintf(status_txt, sizeof status_txt, "Stop recording first"); return; }
   if (WiFi.status() != WL_CONNECTED) { snprintf(status_txt, sizeof status_txt, "No Wi-Fi - Settings > Wi-Fi"); return; }   // v7: was "Check failed (-1)"
   snprintf(status_txt, sizeof status_txt, "Checking...");
+  mem_ps_init_tls();   // v10: mbedTLS 16 KB buffers from PSRAM (prebuilt core uses internal RAM)
   WiFiClientSecure c; c.setCACert(GH_ROOT_CAS);   // TLS validated against pinned roots (certs.h)
   int code = -1, remote = -1;
   for (int attempt = 0; attempt < 3 && code != 200; attempt++) {   // v7: retry a flaky connection (2 s apart)
@@ -216,6 +218,7 @@ static void clock_tick() {   // 1 Hz
 
 void setup() {
   Serial.begin(115200);
+  mem_ps_init_tls();   // before any TLS (boot check runs after build_ui)
   I2C_Init(); Backlight_Init(); LCD_Init(); Lvgl_Init();
   pinMode(9, OUTPUT); digitalWrite(9, LOW);   // speaker amp off
   ensure_tz();

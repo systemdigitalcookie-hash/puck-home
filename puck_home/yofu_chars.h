@@ -10175,3 +10175,13 @@ static bool yf_char_load(int ch, int ex) {
   yf_char_loaded = key;
   return true;
 }
+
+// Drop the 360x360 decompressed face (PSRAM, or internal if PSRAM was exhausted)
+// so a later load reallocates. Safe to call when that image is not on screen.
+static void yofu_release_chars(void) {
+  if (!yf_char_ram) return;
+  heap_caps_free(yf_char_ram);
+  yf_char_ram = NULL;
+  yf_char_dsc.data = NULL;
+  yf_char_loaded = -1;
+}
