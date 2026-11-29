@@ -1,9 +1,14 @@
-// Yofu face flow (v8): consent, listening, mic off, demo time.
+// Yofu face flow (v9): v8 consent/listen/micoff/time plus Kawaii, Wisp, Berry, Night.
+// Vertical cycle: Listening/Mic-off ↔ 12:15 ↔ Kawaii ↔ Wisp ↔ Berry ↔ Night.
+// After recording stops: Mic off for ~1.5 s, then auto-return to consent.
+// Swipe up/down changes the stop (character or time); tap on a character cycles its expression.
 // Included from puck_home.ino after recorder_ui.h / settings_ui.h.
 // Gestures are touch-only (the side buttons are glued). OTA / Wi-Fi are untouched.
 #pragma once
 #include <math.h>
 #include "yofu_art.h"
+#include "yofu_chars.h"
+#include "kawaii_expr.h"
 
 #define C_IVORY  0xF7F2FB
 #define C_INK    0x16101F
@@ -17,15 +22,31 @@
 #define YF_TAP_MOVE  14
 #define YF_SWIPE_MIN 54    // 15% of 360
 #define YF_SWIPE_MS  900
+#define YF_MICOFF_MS 1500   // brief Mic off after stop, then back to consent
 
-enum { YF_CONSENT = 0, YF_LISTEN, YF_MICOFF, YF_TIME };
+enum { YF_CONSENT = 0, YF_LISTEN, YF_MICOFF, YF_TIME, YF_KAWAII, YF_WISP, YF_BERRY, YF_NIGHT };
 
 static int yf_state = YF_CONSENT, yf_before_time = YF_CONSENT;
-static lv_obj_t *yf_page, *yf_consent, *yf_listen, *yf_micoff, *yf_time;
-static lv_obj_t *yf_hold, *yf_dot, *yf_pulse, *yf_glow, *yf_tdot;
+static int yf_expr[YF_NCHAR] = {0, 0, 0};   // remembered per Wisp/Berry/Night (01 = default)
+static int yf_kawaii_expr = 0;              // 0 default, 1 wink, 2 sleepy, 3 happy
+static lv_obj_t *yf_page, *yf_consent, *yf_listen, *yf_micoff, *yf_time, *yf_chars, *yf_cimg;
+static lv_obj_t *yf_kawaii, *yf_k_eyes, *yf_k_hi, *yf_k_mouth, *yf_kdot;
+static lv_obj_t *yf_hold, *yf_dot, *yf_pulse, *yf_glow, *yf_tdot, *yf_cdot;
+static uint32_t yf_micoff_t = 0;            // millis when Mic off was shown; 0 = no auto-return
+static int yf_prev_rec = REC_IDLE;
 static bool yf_pressing = false, yf_moved = false, yf_hold_fired = false, yf_was_down = false;
 static uint32_t yf_press_t = 0, yf_last_tap = 0;
 static int yf_press_x = 0, yf_press_y = 0;
+
+static int yf_is_char(int s) { return s >= YF_KAWAII && s <= YF_NIGHT; }
+static int yf_is_zchar(int s) { return s >= YF_WISP && s <= YF_NIGHT; }
+static int yf_char_id(int s) { return s - YF_WISP; }
+
+static int yf_status_state(void) {
+  if (rec.state == REC_RECORDING || rec.state == REC_PAUSED) return YF_LISTEN;
+  if (yf_micoff_t) return YF_MICOFF;   // brief post-stop screen
+  return YF_CONSENT;                   // idle status stop is "Can I listen?"
+}
 
 static lv_obj_t *yf_put(lv_obj_t *p, const lv_img_dsc_t *src, int x, int y, uint32_t col, bool tint) {
   lv_obj_t *o = lv_img_create(p);
@@ -58,9 +79,14 @@ static void yf_start_listen() {
   yf_show(YF_LISTEN);
 }
 
+static void yf_go_micoff_then_consent(void) {
+  yf_show(YF_MICOFF);
+  yf_micoff_t = millis();
+}
+
 static void yf_stop_listen() {
   if (rec.state == REC_RECORDING || rec.state == REC_PAUSED) rec_stop();
-  yf_show(YF_MICOFF);
+  yf_go_micoff_then_consent();
 }
 
 static void yf_yes(lv_event_t *e) { (void)e; yf_start_listen(); }
@@ -174,16 +200,120 @@ static void yf_build_time(lv_obj_t *s) {
   lv_obj_clear_flag(yf_tdot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 }
 
+
+typedef struct { const lv_img_dsc_t *img; int x, y; } yf_kpart_t;
+// 0 default (original v5–v7 art.h masks), 1 wink, 2 sleepy, 3 happy
+static const yf_kpart_t yf_k_eyes_src[4] = {
+  { &art_face_eyes,  ART_face_eyes_X,  ART_face_eyes_Y },
+  { &kaw_wink_eyes,  KAW_kaw_wink_eyes_X,  KAW_kaw_wink_eyes_Y },
+  { &kaw_sleepy_eyes, KAW_kaw_sleepy_eyes_X, KAW_kaw_sleepy_eyes_Y },
+  { &kaw_happy_eyes, KAW_kaw_happy_eyes_X, KAW_kaw_happy_eyes_Y },
+};
+static const yf_kpart_t yf_k_hi_src[4] = {
+  { &art_face_hi,  ART_face_hi_X,  ART_face_hi_Y },
+  { &kaw_wink_hi,  KAW_kaw_wink_hi_X,  KAW_kaw_wink_hi_Y },
+  { NULL, 0, 0 },
+  { &kaw_happy_hi, KAW_kaw_happy_hi_X, KAW_kaw_happy_hi_Y },
+};
+static const yf_kpart_t yf_k_mouth_src[4] = {
+  { &art_face_mouth,   ART_face_mouth_X,   ART_face_mouth_Y },
+  { &art_face_mouth,   ART_face_mouth_X,   ART_face_mouth_Y },
+  { &kaw_sleepy_mouth, KAW_kaw_sleepy_mouth_X, KAW_kaw_sleepy_mouth_Y },
+  { &kaw_happy_mouth,  KAW_kaw_happy_mouth_X,  KAW_kaw_happy_mouth_Y },
+};
+
+static void yf_kawaii_apply(void) {
+  int e = yf_kawaii_expr;
+  if (yf_k_eyes) {
+    lv_img_set_src(yf_k_eyes, yf_k_eyes_src[e].img);
+    lv_obj_set_pos(yf_k_eyes, yf_k_eyes_src[e].x, yf_k_eyes_src[e].y);
+  }
+  if (yf_k_hi) {
+    if (yf_k_hi_src[e].img) {
+      lv_img_set_src(yf_k_hi, yf_k_hi_src[e].img);
+      lv_obj_set_pos(yf_k_hi, yf_k_hi_src[e].x, yf_k_hi_src[e].y);
+      lv_obj_clear_flag(yf_k_hi, LV_OBJ_FLAG_HIDDEN);
+    } else lv_obj_add_flag(yf_k_hi, LV_OBJ_FLAG_HIDDEN);
+  }
+  if (yf_k_mouth) {
+    lv_img_set_src(yf_k_mouth, yf_k_mouth_src[e].img);
+    lv_obj_set_pos(yf_k_mouth, yf_k_mouth_src[e].x, yf_k_mouth_src[e].y);
+  }
+  if (yf_kdot) {
+    if (rec.state == REC_RECORDING) lv_obj_clear_flag(yf_kdot, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(yf_kdot, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
+static void yf_build_kawaii(lv_obj_t *s) {
+  lv_obj_set_style_bg_color(s, lv_color_hex(C_CREAM), 0);
+  // original v5–v7 face, assembled the same way as theme_face()
+  yf_put(s, &art_face_blush, ART_face_blush_X, ART_face_blush_Y, C_BLUSH, true);
+  yf_k_eyes  = yf_put(s, &art_face_eyes,  ART_face_eyes_X,  ART_face_eyes_Y,  C_EYE, true);
+  yf_k_hi    = yf_put(s, &art_face_hi,    ART_face_hi_X,    ART_face_hi_Y,    0xFFFFFF, true);
+  yf_put(s, &art_face_nose,  ART_face_nose_X,  ART_face_nose_Y,  C_NOSE, true);
+  yf_k_mouth = yf_put(s, &art_face_mouth, ART_face_mouth_X, ART_face_mouth_Y, C_MOUTH, true);
+  yf_kdot = lv_obj_create(s);
+  lv_obj_remove_style_all(yf_kdot);
+  lv_obj_set_size(yf_kdot, 12, 12);
+  lv_obj_set_pos(yf_kdot, 174, 332);
+  lv_obj_set_style_radius(yf_kdot, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(yf_kdot, lv_color_hex(C_YMAG), 0);
+  lv_obj_set_style_bg_opa(yf_kdot, LV_OPA_COVER, 0);
+  lv_obj_clear_flag(yf_kdot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(yf_kdot, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void yf_build_chars(lv_obj_t *s) {
+  lv_obj_set_style_bg_color(s, lv_color_hex(0x000000), 0);
+  yf_cimg = lv_img_create(s);
+  lv_obj_set_pos(yf_cimg, 0, 0);
+  lv_obj_clear_flag(yf_cimg, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  // magenta recording dot (same idea as the 12:15 screen) so hold-to-stop is discoverable
+  yf_cdot = lv_obj_create(s);
+  lv_obj_remove_style_all(yf_cdot);
+  lv_obj_set_size(yf_cdot, 12, 12);
+  lv_obj_set_pos(yf_cdot, 174, 332);
+  lv_obj_set_style_radius(yf_cdot, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(yf_cdot, lv_color_hex(C_YMAG), 0);
+  lv_obj_set_style_bg_opa(yf_cdot, LV_OPA_COVER, 0);
+  lv_obj_clear_flag(yf_cdot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(yf_cdot, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void yf_show_char(int ch) {
+  int ex = yf_expr[ch];
+  if (yf_char_load(ch, ex) && yf_cimg) {
+    lv_img_set_src(yf_cimg, &yf_char_dsc);
+    lv_obj_invalidate(yf_cimg);
+  }
+  if (yf_cdot) {
+    if (rec.state == REC_RECORDING) lv_obj_clear_flag(yf_cdot, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(yf_cdot, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
 static void yf_show(int s) {
   yf_state = s;
+  if (s != YF_MICOFF) yf_micoff_t = 0;   // leaving Mic off cancels the auto-return
   lv_obj_add_flag(yf_consent, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(yf_listen,  LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(yf_micoff,  LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(yf_time,    LV_OBJ_FLAG_HIDDEN);
+  if (yf_chars) lv_obj_add_flag(yf_chars, LV_OBJ_FLAG_HIDDEN);
+  if (yf_kawaii) lv_obj_add_flag(yf_kawaii, LV_OBJ_FLAG_HIDDEN);
   if (s == YF_CONSENT) lv_obj_clear_flag(yf_consent, LV_OBJ_FLAG_HIDDEN);
   if (s == YF_LISTEN)  lv_obj_clear_flag(yf_listen,  LV_OBJ_FLAG_HIDDEN);
   if (s == YF_MICOFF)  lv_obj_clear_flag(yf_micoff,  LV_OBJ_FLAG_HIDDEN);
   if (s == YF_TIME)    lv_obj_clear_flag(yf_time,    LV_OBJ_FLAG_HIDDEN);
+  if (s == YF_KAWAII && yf_kawaii) {
+    lv_obj_clear_flag(yf_kawaii, LV_OBJ_FLAG_HIDDEN);
+    yf_kawaii_apply();
+  }
+  if (yf_is_zchar(s) && yf_chars) {
+    lv_obj_clear_flag(yf_chars, LV_OBJ_FLAG_HIDDEN);
+    yf_show_char(yf_char_id(s));
+  }
   if (yf_tdot) {
     if (s == YF_TIME && rec.state == REC_RECORDING) lv_obj_clear_flag(yf_tdot, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(yf_tdot, LV_OBJ_FLAG_HIDDEN);
@@ -192,11 +322,35 @@ static void yf_show(int s) {
   lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void yf_go_time() {
+// Vertical cycle. Status (Listening while rec, else Consent) and the 12:15
+// demo clock stay the first two stops; then Kawaii, Wisp, Berry, Night Mode.
+// Swipe up (dy < 0) advances; swipe down goes the other way, so Time swipe-down
+// still returns to Listening (or Consent when idle) as in v8.
+#define YF_CYCLE_N 6
+static int yf_cycle_index(void) {
+  if (yf_state == YF_LISTEN || yf_state == YF_MICOFF || yf_state == YF_CONSENT) return 0;
+  if (yf_state == YF_TIME) return 1;
+  if (yf_state == YF_KAWAII) return 2;
+  if (yf_state == YF_WISP) return 3;
+  if (yf_state == YF_BERRY) return 4;
+  if (yf_state == YF_NIGHT) return 5;
+  return -1;
+}
+static void yf_cycle_by(int dir) {
+  int i = yf_cycle_index();
+  if (i < 0) return;
+  i = (i + dir + YF_CYCLE_N) % YF_CYCLE_N;
+  if (i == 0) yf_show(yf_status_state());
+  else if (i == 1) yf_show(YF_TIME);
+  else if (i == 2) yf_show(YF_KAWAII);
+  else yf_show(YF_WISP + (i - 3));
+}
+
+static void yf_go_time() {   // kept for compatibility; swipe now uses the cycle
   if (yf_state != YF_TIME) { yf_before_time = yf_state; yf_show(YF_TIME); }
 }
 static void yf_leave_time() {
-  if (yf_state == YF_TIME) yf_show(yf_before_time);
+  if (yf_state == YF_TIME) yf_show(yf_before_time == YF_CONSENT ? yf_status_state() : yf_before_time);
 }
 
 static void yofu_build(lv_obj_t *t) {
@@ -207,10 +361,14 @@ static void yofu_build(lv_obj_t *t) {
   yf_listen  = yf_panel(t);
   yf_micoff  = yf_panel(t);
   yf_time    = yf_panel(t);
+  yf_kawaii  = yf_panel(t);
+  yf_chars   = yf_panel(t);
   yf_build_consent(yf_consent);
   yf_build_listen(yf_listen);
   yf_build_micoff(yf_micoff);
   yf_build_time(yf_time);
+  yf_build_kawaii(yf_kawaii);
+  yf_build_chars(yf_chars);
   // hold-to-stop progress ring around the edge (hidden until a hold starts)
   yf_hold = lv_arc_create(t);
   lv_obj_remove_style_all(yf_hold);
@@ -231,18 +389,22 @@ static void yofu_build(lv_obj_t *t) {
   yf_show(YF_CONSENT);
 }
 
-static void yofu_leave_tile() {   // leaving the Face tile: drop the demo time overlay
-  if (yf_state == YF_TIME) yf_leave_time();
+static void yofu_leave_tile() {   // leaving the Face tile: cancel an in-progress hold; keep the vertical stop
   yf_pressing = false;
   lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void yofu_home() {   // screen-button long press: back to consent (if not mid-recording)
-  if (rec.state == REC_IDLE) yf_show(YF_CONSENT);
+  if (rec.state == REC_IDLE) {
+    yf_expr[0] = yf_expr[1] = yf_expr[2] = 0;
+    yf_kawaii_expr = 0;
+    yf_micoff_t = 0;
+    yf_show(YF_CONSENT);
+  }
 }
 
 static void yofu_tick(uint32_t now, int page) {
-  // --- touch poll (long-press, double-tap, vertical swipe) ---
+  // --- touch poll (long-press, double-tap, vertical swipe, character tap) ---
   lv_indev_t *in = lv_indev_get_next(NULL);
   lv_point_t p = {0, 0};
   bool down = false;
@@ -258,7 +420,9 @@ static void yofu_tick(uint32_t now, int page) {
   if (yf_pressing && down) {
     int dx = p.x - yf_press_x, dy = p.y - yf_press_y;
     if (dx * dx + dy * dy > YF_TAP_MOVE * YF_TAP_MOVE) yf_moved = true;
-    bool can_hold = (yf_state == YF_LISTEN) || (yf_state == YF_TIME && rec.state == REC_RECORDING);
+    bool rec_on = (rec.state == REC_RECORDING);
+    bool can_hold = (yf_state == YF_LISTEN) ||
+                    ((yf_state == YF_TIME || yf_is_char(yf_state)) && rec_on);
     if (on_face && can_hold && !yf_moved && !yf_hold_fired) {
       uint32_t el = now - yf_press_t;
       int pct = (int)((el >= YF_HOLD_MS) ? 100 : (el * 100) / YF_HOLD_MS);
@@ -276,19 +440,43 @@ static void yofu_tick(uint32_t now, int page) {
       int dx = p.x - yf_press_x, dy = p.y - yf_press_y;
       uint32_t el = now - yf_press_t;
       if (yf_moved && (dy < 0 ? -dy : dy) >= YF_SWIPE_MIN && (dy < 0 ? -dy : dy) > ((dx < 0 ? -dx : dx) * 6) / 5 && el < YF_SWIPE_MS) {
-        if (yf_state == YF_LISTEN) yf_go_time();
-        else if (yf_state == YF_TIME) yf_leave_time();
+        if (!yf_micoff_t) yf_cycle_by(dy < 0 ? 1 : -1);   // up = next, down = previous; frozen during brief Mic off
       } else if (!yf_moved && yf_state == YF_MICOFF) {
-        if (now - yf_last_tap < YF_DTAP_MS && yf_last_tap) { yf_last_tap = 0; yf_start_listen(); }
+        if (now - yf_last_tap < YF_DTAP_MS && yf_last_tap) { yf_last_tap = 0; yf_micoff_t = 0; yf_start_listen(); }
         else yf_last_tap = now;
+      } else if (!yf_moved && yf_state == YF_KAWAII) {
+        yf_kawaii_expr = (yf_kawaii_expr + 1) % 4;
+        yf_kawaii_apply();
+      } else if (!yf_moved && yf_is_zchar(yf_state)) {
+        int ch = yf_char_id(yf_state);
+        yf_expr[ch] = (yf_expr[ch] + 1) % YF_NEXPR;
+        yf_show_char(ch);
       }
     }
     yf_pressing = false;
     lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
     lv_arc_set_value(yf_hold, 0);
   }
-  if (!on_face && yf_state == YF_TIME) yofu_leave_tile();
+  if (!on_face) yofu_leave_tile();
   yf_was_down = down;
+
+  // --- recording stopped from anywhere (hold, No, Recorder page, etc.) ---
+  int st = rec.state;
+  if ((yf_prev_rec == REC_RECORDING || yf_prev_rec == REC_PAUSED || yf_prev_rec == REC_FINALIZING)
+      && st == REC_IDLE) {
+    if (yf_state != YF_CONSENT && yf_state != YF_MICOFF)
+      yf_go_micoff_then_consent();
+  }
+  yf_prev_rec = st;
+
+  // --- brief Mic off, then auto-return to consent ---
+  if (yf_state == YF_MICOFF && yf_micoff_t) {
+    bool wait_dtap = (yf_last_tap && (now - yf_last_tap) < YF_DTAP_MS);
+    if (!yf_pressing && !wait_dtap && (now - yf_micoff_t) >= YF_MICOFF_MS) {
+      yf_micoff_t = 0;
+      yf_show(YF_CONSENT);
+    }
+  }
 
   // --- listening pulse ---
   if (yf_state == YF_LISTEN && yf_dot) {

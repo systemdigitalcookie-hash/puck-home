@@ -116,7 +116,7 @@ static void fmt_dur(char *out, size_t n, uint32_t s) {
 }
 
 // ================= UI (edit / extend this part to build your own app) =================
-// Pages (swipe left/right): 0 Recorder, 1 Yofu face (start: consent/listen/micoff; swipe up/down for 12:15), 2 Clock, 3 Settings
+// Pages (swipe left/right): 0 Recorder, 1 Yofu face (start: consent/listen/micoff; swipe up/down: 12:15, Kawaii, Wisp, Berry, Night), 2 Clock, 3 Settings
 static lv_obj_t *tv, *dots[4], *lbl_clock, *lbl_date, *lbl_wifi, *lbl_stat;
 #define NPAGES 4
 #define PG_REC 0

@@ -4,7 +4,7 @@ A tiny starter firmware for the **Waveshare ESP32-S3-Touch-LCD-1.85B** (a round 
 
 Swipe left/right between four pages:
 - **Recorder**: tap to record, Pause/Resume, Stop. It saves WAV files to the microSD card, or internal flash if there's no card. Recent recordings are listed below. Tap one to play, pause or delete it.
-- **Yofu face** (start page): "Can I listen?" with Yes / No. Yes starts a real recording on the Listening face; a 1.5 s hold (or No) stops the mic and shows Mic off. Double-tap Mic off to listen again. Swipe up or down on Listening for a demo clock fixed at 12:15 PM.
+- **Yofu face** (start page): "Can I listen?" with Yes / No. Yes starts a real recording on the Listening face; a 1.5 s hold, No, or stopping from anywhere shows Mic off for about 1.5 s, then returns to consent (double-tap Mic off during that moment to listen again). Swipe up or down to cycle Consent/Listening, a demo clock fixed at 12:15 PM, then Kawaii, Wisp, Berry and Night Mode. On a character, tap to change the expression.
 - **Clock**: a big clock in Malaysia time (MYT, UTC+8), with the Wi-Fi status, a Check update button and the version.
 - **Settings**: Sound (volume, test speaker), Microphone (gain, level meter, 3 s mic test), Display (brightness), Storage (where recordings go, free space, recording time left, count), Wi-Fi (pick a network, saved networks), Battery, and About (version, Check update).
 
@@ -89,6 +89,7 @@ Waveshare's wiki and example code: <https://github.com/waveshareteam/ESP32-S3-To
 - If updates stop working years from now, the HTTPS root certificates in `certs.h` may have expired. Ask an AI to refresh them.
 
 ## Changes
+- **v9**: Character faces on the Yofu tile (Kawaii — the original v5–v7 plush face — plus Wisp, Berry and Night Mode; 4 expressions each). Swipe up/down cycles Consent/Listening, the 12:15 demo clock, then the characters; tap changes the expression. When recording stops, Mic off shows for about 1.5 s and then returns to "Can I listen?". OTA and Wi-Fi are unchanged.
 - **v8**: Yofu face flow as the start page (consent, listening with real recorder capture, mic off, fixed 12:15 PM demo time). Swipe left for the Recorder list, right for Clock and Settings. OTA and Wi-Fi are unchanged.
 - **v5**: New start page: a full-screen plush bunny face (cream background, big round eyes, pink nose, soft blush) drawn by `tools/gen_art.py`. Pages are now Recorder, Face, Clock, Settings (swipe right from the face for the Clock and Check update). The dotted ring and page dots are hidden on the face page.
 - **v2**: Recorder page (record/pause/stop, recent list, detail screen with play/pause/progress/delete). It saves with exact error messages and repairs the header when only the size check disagrees. Louder mics and speaker: both mics are summed with a soft limiter, mic gain is 0-60 dB (default 42), volume reaches +12 dB, and playback has auto-gain. Settings with the on-device Wi-Fi picker and Storage. The clock now keeps time offline with the RTC.
