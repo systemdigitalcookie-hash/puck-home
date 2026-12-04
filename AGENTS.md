@@ -22,13 +22,24 @@ This is firmware for a Waveshare ESP32-S3-Touch-LCD-1.85B (round 360x360 touch s
 ## What's in v7
 - `check_update()` says "No Wi-Fi - Settings > Wi-Fi" instead of trying when offline, retries version.txt 3 times (2 s apart), and on failure shows `Check failed (<http>, tls <code>, <K>)`: the HTTP code, the mbedTLS error and the largest free internal RAM block. The update flow itself is unchanged.
 
+## What's in v12 (battery and sleep; only these files were touched: `power.h` new, `screen_btn.h`, `settings_ui.h`, and the battery/sleep lines in `puck_home.ino`)
+- **Battery level is real now.** The board has no battery ADC pin. The battery goes to a TI BQ27220 fuel gauge on the I2C bus (address 0x55). `power.h` reads it: percent, voltage, current, charging, time left. The gauge ships set for a 3000 mAh battery, so a 500 mAh pack read a wrong percent. At boot `bat_gauge_init()` writes Waveshare's own 500 mAh profile into the gauge, but only when it does not already say 500 mAh (one I2C read otherwise). If the gauge percent disagrees with the voltage by more than 30 points (battery plugged in after USB), `bat_gauge_reset()` restarts the gauge once per boot; until then the percent is estimated from voltage and shown with a "~".
+- Where it shows: Settings > Battery (level, voltage, current, state or time left, gauge status line) and a small `symbol + %` after the version on the Clock page (red at 15% or less). The Face page is unchanged.
+- **Sleep.** The PWR key and the power latch are not wired to any GPIO, so software cannot power the puck off. The lowest state it can reach is ESP32-S3 deep sleep, done by `pw_sleep_now()` in `power.h`: stops and saves a recording, stops playback, shows "Sleeping", puts the panel, touch chip, mic and speaker chips to sleep, holds the backlight and speaker amp off, and wakes on the BOOT key. Waking is a normal boot (about 3 s); the clock comes back from the RTC chip.
+- Buttons (BOOT): short press = screen off or on (as before). Hold 0.8 s = home (as before). **Hold 3 s = deep sleep** (release the key when "Sleeping" shows). **Screen off for 30 s = deep sleep** (Settings > Battery > Auto: 30 s, 5 min or off; never while recording, playing or updating). Settings > Battery > Sleep now. Battery under 3.35 V while not charging (3 reads in a row) = deep sleep to protect the cell. Holding the PWR key 2 s is the only true power-off (hardware); plugging USB in keeps the board powered.
+- `pw_boot()` MUST stay the first line of `setup()`: it releases the backlight pin that deep sleep held. Without it the screen stays black after waking.
+- `pw_before_sleep()` and `pw_busy()` in `puck_home.ino` are the hooks if a new page needs closing or blocking auto-sleep.
+- The same `power.h` and `screen_btn.h` are in Thomas's puck. Keep them identical when changing them.
+- Version note: v11 was left free for the open pull request #5 (Wi-Fi fix, branch `v11-wifi-no-boot-portal`), which was not merged when v12 was published. That PR needs its `version.h` raised above 12 before it can release.
+
 ## Pages and files
 - Swipe pages: **Recorder** (left), **Face** (start page), **Clock**, **Settings** (right).
 - `recorder.cpp/.h`: microphone (ES7210) recording to WAV on the SD card (or internal flash), playback through the speaker (ES8311 + amp on GPIO9), save checks with exact error messages.
 - `recorder_ui.h`: Recorder page. States are Ready, Recording, Paused, Saving, Saved and Error. It also has the recent recordings list and the detail screen (play/pause, progress, delete).
 - `settings_ui.h`: Settings list with sub-screens: Sound, Microphone, Display, Storage, Wi-Fi, Battery and About (Check update).
 - `wifi_net.h` + `wifi_ui.h`: the Wi-Fi picker. It scans in the background, takes a password on the on-screen keyboard and keeps up to 5 saved networks with Forget. At boot it joins the strongest saved network. The `Puck-Home-Setup` portal is only the fallback.
-- `puck_home.ino`: OTA (`check_update`, `net_task`), RTC, battery gauge, the clock page, `build_ui()` and `loop()`.
+- `power.h`: battery gauge (BQ27220) and deep sleep. `screen_btn.h`: the BOOT key.
+- `puck_home.ino`: OTA (`check_update`, `net_task`), RTC, the clock page, `build_ui()` and `loop()`.
 
 ## Rules
 1. **Keep the OTA/Wi-Fi code intact.** `net_task`, `check_update`, `certs.h`, the `OTA_BASE`/`OTA_REPO` defines, `wifi_net.h` and the "Check update" buttons are how the puck gets updates without USB. If they break, the puck needs a USB cable again. You can add features around them. Don't remove or rewrite them.

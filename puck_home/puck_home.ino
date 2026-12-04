@@ -105,21 +105,16 @@ static void rtc_write_epoch(time_t e) {
   Wire.endTransmission(true);
 }
 
-// ================= battery gauge (BQ27220 @0x55), used by Settings > Battery =================
-static bool bq_word(uint8_t cmd, uint16_t *v) {
-  Wire.beginTransmission(0x55); Wire.write(cmd);
-  if (Wire.endTransmission(true)) return false;
-  if (Wire.requestFrom((uint8_t)0x55, (uint8_t)2) != 2) return false;
-  uint8_t lo = Wire.read(), hi = Wire.read(); *v = lo | (hi << 8); return true;
-}
 static void fmt_dur(char *out, size_t n, uint32_t s) {
   if (s >= 3600) snprintf(out, n, "%luh%02lum", (unsigned long)(s / 3600), (unsigned long)((s % 3600) / 60));
   else snprintf(out, n, "%lum%02lus", (unsigned long)(s / 60), (unsigned long)(s % 60));
 }
 
+#include "power.h"   // v12: real battery level (BQ27220 gauge, 500 mAh profile), deep sleep, auto sleep
+
 // ================= UI (edit / extend this part to build your own app) =================
 // Pages (swipe left/right): 0 Recorder, 1 Yofu face (start: consent/listen/micoff; swipe up/down: 12:15, Kawaii, Wisp, Berry, Night), 2 Clock, 3 Settings
-static lv_obj_t *tv, *dots[4], *lbl_clock, *lbl_date, *lbl_wifi, *lbl_stat;
+static lv_obj_t *tv, *dots[4], *lbl_clock, *lbl_date, *lbl_wifi, *lbl_stat, *lbl_ver;
 #define NPAGES 4
 #define PG_REC 0
 #define PG_FACE 1
@@ -135,6 +130,9 @@ static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLL
 
 // v6 screen button (BOOT): short press = screen off/on, long press = close whatever is open and go to the face page
 static void btn_before_off() {}
+// v12 deep sleep hooks (power.h): a recording is stopped and saved by pw_sleep_now(); nothing else needs closing
+static void pw_before_sleep() {}
+static bool pw_busy() { return false; }
 static void btn_home() {
   if (rd) rd_close();                                // recording detail (stops playback)
   sub_close();                                       // Settings sub-screen, Wi-Fi picker/keyboard, mic test
@@ -163,8 +161,8 @@ static void build_clock(lv_obj_t *t) {   // Li Li's clock page: big soft clock, 
   lv_obj_align(b, LV_ALIGN_CENTER, 0, 92);
   lv_obj_add_event_cb(b, btn_cb, LV_EVENT_CLICKED, NULL);
   theme_flower(t, LV_ALIGN_CENTER, -98, 96, true); theme_flower(t, LV_ALIGN_CENTER, 98, 96, true);
-  lv_obj_t *v = ui_label(t, T_FONT_S, C_GREY, 0, "v" FW_STR);
-  lv_obj_align(v, LV_ALIGN_CENTER, 0, 138);
+  lbl_ver = ui_label(t, T_FONT_S, C_GREY, 0, "v" FW_STR);   // v12: version + battery indicator
+  lv_obj_align(lbl_ver, LV_ALIGN_CENTER, 0, 138);
 }
 
 static void build_ui() {
@@ -214,9 +212,14 @@ static void clock_tick() {   // 1 Hz
   if (WiFi.status() == WL_CONNECTED) snprintf(w, sizeof w, "Wi-Fi: %s", WiFi.SSID().c_str());
   else snprintf(w, sizeof w, "Wi-Fi: not connected");
   ui_set_text(lbl_wifi, w);   // v4: no redraw when unchanged
+  { char bb[32], vv[48]; bat_icon_text(bb, sizeof bb);   // v12: "v12   78%" (symbol + level)
+    if (bb[0]) snprintf(vv, sizeof vv, "v" FW_STR "   %s", bb); else snprintf(vv, sizeof vv, "v" FW_STR);
+    static char shown_v[48];
+    if (strcmp(shown_v, vv)) { strcpy(shown_v, vv); lv_label_set_text(lbl_ver, vv); lv_obj_align(lbl_ver, LV_ALIGN_CENTER, 0, 138); } }
 }
 
 void setup() {
+  pw_boot();   // v12: release the pins the last deep sleep held (backlight etc.)
   Serial.begin(115200);
   mem_ps_init_tls();   // before any TLS (boot check runs after build_ui)
   I2C_Init(); Backlight_Init(); LCD_Init(); Lvgl_Init();
@@ -227,6 +230,8 @@ void setup() {
   settings_load();   // volume, mic gain, brightness from NVS (before rec_init so the gain applies)
   rec_init();
   sb_init();
+  pw_load();
+  bat_gauge_init(); bat_poll(); delay(30); bat_poll();   // v12: set the gauge to 500 mAh once if needed, first readings
   xTaskCreate(net_task, "net", 12288, NULL, 1, NULL);
 }
 
@@ -238,6 +243,7 @@ void loop() {
   uint32_t now = millis();
   int sx = lv_obj_get_scroll_x(tv);
   bool settled = sx % 360 == 0;
+  pw_tick(sb_off, sb_off_t, settled, sub_kind == SET_BATTERY);   // v12: battery poll, sleep request, auto sleep, low battery
   ui_settled = settled;
   static bool want_slow = false;
   if (now - last_fast >= 33) {
