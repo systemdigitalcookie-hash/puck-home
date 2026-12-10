@@ -1,5 +1,5 @@
 // Puck Home: Recorder, Yofu face flow (start), Clock, Settings. OTA from GitHub releases.
-// AI/beginners: read AGENTS.md before editing. Keep the OTA code (check_update / net_task) intact.
+// AI/beginners: read AGENTS.md before editing. Keep the OTA code (ota_once / ota_run / check_update / net_task) intact.
 #include "Display_ST77916.h"
 #include "LVGL_Driver.h"
 #include "I2C_Driver.h"
@@ -13,6 +13,7 @@
 #include "esp_sntp.h"
 #include "wifi_net.h"
 #include "recorder.h"
+#include "music_player.h"   // v13: SD music player engine (Settings > Music)
 #include "ui_style.h"
 #include "version.h"
 #include "certs.h"
@@ -39,40 +40,93 @@ static void ensure_tz() {
   if (!tz || strcmp(tz, TZ_MYT)) { setenv("TZ", TZ_MYT, 1); tzset(); }   // configTime(0,0) resets TZ; re-apply
 }
 
+// v13 (ported from Thomas's puck v23-v29): Check update / OTA download robustness.
+// Root cause of "update failed" after a good version.txt check: the version check and the download shared ONE WiFiClientSecure.
+// version.txt is served via a redirect to release-assets.githubusercontent.com (Azure Blob, "Connection: keep-alive"). HTTPClient::end() leaves a
+// keep-alive connection open and HTTPClient::connect() reuses ANY still-connected client, so the firmware request ("Host: github.com", another
+// server) was written onto the old socket -> wrong HTTP code -> "update failed". Fix: every request gets its own fresh client and is closed (stop())
+// afterwards; no keep-alive reuse. Also: Wi-Fi power save off while updating, real error text, progress %, 3 automatic tries, the Wi-Fi setup hotspot is
+// closed first, a playing song is paused (frees ~45 KB of internal RAM before TLS), and screen / battery auto-sleep is blocked while an update runs.
+static volatile bool ota_active = false;
+static volatile int ota_pct = -1;
+static int ota_target = 0;
+static char ota_err[72];
+static void ota_heap(char *o, size_t n) {
+  snprintf(o, n, "RAM %uK (max %uK)", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+}
+static void ota_progress_cb(int cur, int total) {
+  if (total <= 0) return;
+  int p = (int)((int64_t)cur * 100 / total);
+  if (p != ota_pct) { ota_pct = p; snprintf(status_txt, sizeof status_txt, "Downloading v%d  %d%%", ota_target, p); }
+}
+// 0 = installed (restarts), 1 = up to date, 2 = failed (ota_err says why)
+static int ota_once() {
+  int remote = -1, code = 0, tl = 0; char eb[48] = "";
+  {  // 1) version.txt with its own client; closed completely before the download starts
+    WiFiClientSecure c; c.setCACert(GH_ROOT_CAS); c.setTimeout(15);   // TLS validated against pinned roots (certs.h)
+    HTTPClient h; h.setReuse(false); h.setConnectTimeout(10000); h.setTimeout(15000); h.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+    if (!h.begin(c, String(OTA_BASE) + "/version.txt")) { snprintf(ota_err, sizeof ota_err, "Check failed: bad URL"); return 2; }
+    code = h.GET();
+    if (code == 200) remote = h.getString().toInt(); else if (code < 0) tl = c.lastError(eb, sizeof eb);
+    h.end(); c.stop();
+  }
+  if (code != 200) { snprintf(ota_err, sizeof ota_err, "Check failed: %s (%d%s)", code < 0 ? HTTPClient::errorToString(code).c_str() : "HTTP", code, tl ? ", tls" : ""); if (tl) Serial.printf("[ota] tls error %d: %s\n", tl, eb); return 2; }
+  if (remote <= FW_VERSION) return 1;
+  ota_target = remote; ota_pct = -1;
+  snprintf(status_txt, sizeof status_txt, "Downloading v%d...", remote);
+  char hp[40]; ota_heap(hp, sizeof hp); Serial.printf("[ota] v%d -> v%d, %s, min free %uK\n", FW_VERSION, remote, hp, (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
+  WiFiClientSecure c; c.setCACert(GH_ROOT_CAS); c.setTimeout(30);   // 2) fresh client for the firmware (HTTPUpdate uses HTTP/1.0 + close)
+  HTTPUpdate hu(30000);
+  hu.rebootOnUpdate(false); hu.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS); hu.onProgress(ota_progress_cb);
+  t_httpUpdate_return r = hu.update(c, String(OTA_BASE) + "/firmware.bin");
+  if (r == HTTP_UPDATE_OK) {
+    snprintf(status_txt, sizeof status_txt, "Installed v%d - restarting", remote); Serial.println("[ota] done, restarting");
+    vTaskDelay(pdMS_TO_TICKS(1200)); ESP.restart(); return 0;
+  }
+  tl = c.lastError(eb, sizeof eb);
+  snprintf(ota_err, sizeof ota_err, "%s (%d%s)", hu.getLastErrorString().c_str(), hu.getLastError(), tl ? ", tls" : "");
+  if (hu.getLastError() == HTTP_UE_TOO_LESS_SPACE) snprintf(ota_err, sizeof ota_err, "Too big for the 3 MB app slot - USB flash merged.bin");
+  Serial.printf("[ota] update failed: %s tls=%d %s\n", ota_err, tl, eb);
+  return 2;
+}
+static void ota_run() {
+  ota_active = true;
+  mem_ps_init_tls();   // v10: mbedTLS 16 KB buffers from PSRAM (prebuilt core uses internal RAM)
+  if (wn_wm) wn_portal_end("update");   // the setup portal (WebServer + DNS) is not needed once an update runs
+  if (music_active()) { Serial.println("[ota] pausing music"); music_pause(); }
+  { char hp[40]; ota_heap(hp, sizeof hp); Serial.printf("[ota] before TLS: %s\n", hp); }
+  wifi_ps_type_t ps = WiFi.getSleep(); WiFi.setSleep(false);   // power save makes long downloads stall
+  int res = 2;
+  for (int a = 1; a <= 3 && res == 2; a++) {
+    if (WiFi.status() != WL_CONNECTED) { snprintf(ota_err, sizeof ota_err, "No Wi-Fi"); }
+    else { snprintf(status_txt, sizeof status_txt, a == 1 ? "Checking..." : "Checking... (try %d/3)", a); res = ota_once(); }
+    if (res == 2 && a < 3) { snprintf(status_txt, sizeof status_txt, "%s - retry %d/3", ota_err, a + 1); vTaskDelay(pdMS_TO_TICKS(2500 * a)); }
+  }
+  WiFi.setSleep(ps);
+  if (res == 1) snprintf(status_txt, sizeof status_txt, "Up to date (v%d)", FW_VERSION);
+  else if (res == 2) { char hp[40]; ota_heap(hp, sizeof hp); snprintf(status_txt, sizeof status_txt, "%s, %d dBm, %s", ota_err, (int)WiFi.RSSI(), hp); }
+  ota_active = false;
+}
 static void check_update() {
   if (rec.state != REC_IDLE) { snprintf(status_txt, sizeof status_txt, "Stop recording first"); return; }
   if (WiFi.status() != WL_CONNECTED) { snprintf(status_txt, sizeof status_txt, "No Wi-Fi - Settings > Wi-Fi"); return; }   // v7: was "Check failed (-1)"
-  snprintf(status_txt, sizeof status_txt, "Checking...");
-  mem_ps_init_tls();   // v10: mbedTLS 16 KB buffers from PSRAM (prebuilt core uses internal RAM)
-  WiFiClientSecure c; c.setCACert(GH_ROOT_CAS);   // TLS validated against pinned roots (certs.h)
-  int code = -1, remote = -1;
-  for (int attempt = 0; attempt < 3 && code != 200; attempt++) {   // v7: retry a flaky connection (2 s apart)
-    if (attempt) vTaskDelay(pdMS_TO_TICKS(2000));
-    HTTPClient h; h.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS); h.begin(c, String(OTA_BASE) + "/version.txt");
-    code = h.GET(); remote = code == 200 ? h.getString().toInt() : -1; h.end();
-  }
-  if (remote > FW_VERSION) {
-    snprintf(status_txt, sizeof status_txt, "Updating to v%d...", remote);
-    httpUpdate.rebootOnUpdate(true);
-    httpUpdate.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
-    httpUpdate.update(c, String(OTA_BASE) + "/firmware.bin");
-    snprintf(status_txt, sizeof status_txt, "Update failed");
-  } else if (code == 200) snprintf(status_txt, sizeof status_txt, "Up to date");
-  else {   // v7: say why (TLS error code + free internal RAM) so a failure can be diagnosed from the screen
-    char te[64]; int tls = c.lastError(te, sizeof te);
-    Serial.printf("[ota] check failed http=%d tls=%d %s heap=%u\n", code, tls, te, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    snprintf(status_txt, sizeof status_txt, "Check failed (%d, tls %d, %uK)", code, tls, (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
-  }
+  ota_run();
 }
 
+static volatile int fs_req = 0;       // v13 song upload page (files_share.h): UI -> net task, 1 start, 2 stop
+static volatile bool fs_on = false;   // the upload page is up
+static void fs_service();             // files_share.h
+static bool fs_active();
+static bool fs_hot();
 static void net_task(void *) {
-  // saved networks first (strongest in range), WiFiManager portal "Puck-Home-Setup" only as the fallback
+  // saved networks first (strongest in range), WiFiManager portal "Puck-Home-Setup" only as the fallback (non-blocking since v13; not at all on a blank NVS)
   bool online = wn_boot(AP_NAME, status_txt, sizeof status_txt);
   if (online) { wn_time_once(); snprintf(status_txt, sizeof status_txt, "Online"); check_update(); }   // check on boot
   for (;;) {
     if (wn_service()) { snprintf(status_txt, sizeof status_txt, "Online"); }            // Wi-Fi picker requests
     if (want_check) { want_check = false; check_update(); }                              // button
-    vTaskDelay(pdMS_TO_TICKS(200));
+    fs_service();   // v13: song upload page
+    vTaskDelay(pdMS_TO_TICKS(fs_hot() ? 2 : fs_active() ? 25 : wn_wm_on() ? 10 : 200));   // fast while a transfer or the setup portal is up
   }
 }
 // ================= end OTA =================
@@ -111,6 +165,7 @@ static void fmt_dur(char *out, size_t n, uint32_t s) {
 }
 
 #include "power.h"   // v12: real battery level (BQ27220 gauge, 500 mAh profile), deep sleep, auto sleep
+#include "files_share.h"   // v13: browser page to upload songs to the SD card (Settings > Add songs)
 
 // ================= UI (edit / extend this part to build your own app) =================
 // Pages (swipe left/right): 0 Recorder, 1 Yofu face (start: consent/listen/micoff; swipe up/down: 12:15, Kawaii, Wisp, Berry, Night), 2 Clock, 3 Settings
@@ -125,6 +180,7 @@ static bool lock_rec = false;   // no page swipes while recording / saving
 static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLLABLE); else lv_obj_add_flag(tv, LV_OBJ_FLAG_SCROLLABLE); }
 #include "recorder_ui.h"
 #include "settings_ui.h"
+#include "music_ui.h"   // v13: Settings > Music and Settings > Add songs (soft pink)
 #include "yofu_ui.h"
 #include "screen_btn.h"
 #include "power_save.h"   // v13: screen dim/off timeout, Power saver (CPU 160/80 MHz, Wi-Fi modem sleep), codec power-down
@@ -133,8 +189,8 @@ static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLL
 static void btn_before_off() {}
 // v12 deep sleep hooks (power.h): a recording is stopped and saved by pw_sleep_now(); nothing else needs closing
 static void pw_before_sleep() {}
-// v13: busy = the Wi-Fi setup hotspot is open (WiFiManager portal, status text "WiFi: join AP ..."): no CPU drop, no Wi-Fi modem sleep, no auto sleep under a phone
-static bool pw_busy() { return !strncmp(status_txt, "WiFi: join AP", 13); }
+// v13: busy = an update is running, a phone is on the Wi-Fi setup hotspot, or the upload page is open: no CPU drop, no Wi-Fi modem sleep (the owners manage it), no auto sleep
+static bool pw_busy() { return ota_active || wn_portal_client() || fs_active(); }
 const char *rec_power_note() {   // v13: for the SD diagnostics (a card write can fail when the supply sags)
   static char b[40];
   if (!g_bat.ok || !g_bat.present) snprintf(b, sizeof b, "power: USB, no battery"); else snprintf(b, sizeof b, "power: %.2fV %+dmA %s", g_bat.mv / 1000.f, g_bat.ma, g_bat.charging ? "chg" : g_bat.usb ? "usb" : "batt");
@@ -267,6 +323,7 @@ void setup() {
   Serial.begin(115200);
   mem_ps_init_tls();   // before any TLS (boot check runs after build_ui)
   I2C_Init(); Backlight_Init(); LCD_Init(); Lvgl_Init();
+  music_init();      // v13 (Thomas v55): the audio worker task is created now, while internal RAM is still in one piece
   pinMode(9, OUTPUT); digitalWrite(9, LOW);   // speaker amp off
   ensure_tz();
   time_t e; if (rtc_read_epoch(&e)) { struct timeval tvv = { e, 0 }; settimeofday(&tvv, NULL); }
@@ -277,7 +334,7 @@ void setup() {
   pw_load();
   ps_load();         // v13: screen timeout + Power saver
   bat_gauge_init(); bat_poll(); delay(30); bat_poll();   // v12: set the gauge to 500 mAh once if needed, first readings
-  xTaskCreate(net_task, "net", 12288, NULL, 1, NULL);
+  xTaskCreate(net_task, "net", 16384, NULL, 1, NULL);   // v13: 16 KB (was 12 KB; also PR #5)
 }
 
 void loop() {
@@ -288,6 +345,7 @@ void loop() {
   uint32_t now = millis();
   int sx = lv_obj_get_scroll_x(tv);
   bool settled = sx % 360 == 0;
+  mu_bg_tick(now);   // v13: songs added over the upload page -> rescan
   ps_tick();   // v13: dim / auto-off, CPU frequency, Wi-Fi modem sleep, codec power-down
   pw_tick(sb_off, sb_off_t, settled, sub_kind == SET_BATTERY);   // v12: battery poll, sleep request, auto sleep, low battery
   ui_settled = settled;

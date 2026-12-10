@@ -1,5 +1,6 @@
 // Meeting recorder: ES7210 dual mic (I2S, 16 kHz) -> mono 16-bit WAV on microSD or internal FAT.
 #include "recorder.h"
+#include "music_player.h"   // v13 (Thomas v25): music_stop_for_rec() before anything takes the shared I2S port + codec
 #include "ESP_I2S.h"
 #include "es7210.h"
 #include "es8311.h"
@@ -350,10 +351,15 @@ static bool sd_mount_try_locked() {
 
 // v25: read-only users of the SD card (music player): mount it if it is not mounted yet
 static bool sd_alive(); static void sd_drop(const char *why); static bool mount_storage();
+extern "C" bool rec_sd_ready() {   // v34: also notices a card that was pulled/reinserted while mounted (music scan / play)
+  if (sd_ok && rec.state == REC_IDLE && !rec_writer_alive && !rec_playing && !music_active() && !sd_alive()) sd_drop("card not answering (music)");
+  if (!sd_ok && !SD_BLOCKED()) sd_ok = sd_mount_try();
+  return sd_ok;
+}
 // v33: Settings > Storage "Remount SD" (card swapped or re-inserted). Forgets a previous SD failure, unmounts and runs the mount + write test
 // again; then re-points the recorder at SD or internal flash. Never formats. Refused while recording, saving or playing music from the card.
 bool rec_sd_remount(char *o, size_t n) {
-  if (rec.state != REC_IDLE || rec_writer_alive || rec_playing) { snprintf(o, n, "Busy - stop recording first"); return false; }
+  if (rec.state != REC_IDLE || rec_writer_alive || rec_playing || music_active()) { snprintf(o, n, "Busy - stop recording/music first"); return false; }
   xSemaphoreTakeRecursive(sd_mtx(), portMAX_DELAY);   // v50: no other task may mount/unmount meanwhile
   SD_MMC.end(); sd_ok = false; sd_failed = false; sd_fellback = false; rec.sd[0] = 0;
   sd_ok = sd_mount_try();   // true only if the card mounted AND passed the 8 KB write/read-back test (else rec.sd says why)
@@ -361,6 +367,19 @@ bool rec_sd_remount(char *o, size_t n) {
   if (!sd_ok && !rec.sd[0]) snprintf(rec.sd, sizeof rec.sd, "No SD card");
   snprintf(o, n, "%s", rec.sd);
   Serial.printf("[sd] remount: %s\n", o);
+  xSemaphoreGiveRecursive(sd_mtx());
+  return sd_ok;
+}
+
+// v55: for the music player only: forget a sticky "SD failed" flag, unmount and mount again (no format, no write-test side effects on the recorder).
+// Called when Play finds no card / can't open a file although music worked before; true when the card is mounted afterwards.
+extern "C" bool rec_sd_recover() {
+  if (rec.state != REC_IDLE || rec_writer_alive || rec_playing) return sd_ok;
+  xSemaphoreTakeRecursive(sd_mtx(), portMAX_DELAY);
+  Serial.println("[sd] music: recovering the card (unmount + mount)");
+  SD_MMC.end(); sd_ok = false; sd_failed = false; sd_fellback = false; rec.sd[0] = 0;
+  sd_ok = sd_mount_try();
+  if (!sd_ok && !rec.sd[0]) snprintf(rec.sd, sizeof rec.sd, "No SD card");
   xSemaphoreGiveRecursive(sd_mtx());
   return sd_ok;
 }
@@ -608,6 +627,7 @@ bool rec_init() {
 
 void rec_start() {
   if (rec.state != REC_IDLE || !ring) return;
+  music_stop_for_rec();
   if (rec_writer_alive) { put_msg("previous save stuck - restart puck"); return; }
   if (rec_playing) { put_msg("stop playback first"); return; }
   if (!mount_storage()) return;
@@ -725,6 +745,7 @@ static void play_task(void *) {
 
 void rec_play(const char *name) {
   if (rec.state != REC_IDLE || rec_playing || !store) return;
+  music_stop_for_rec();
   char p[40]; snprintf(p, sizeof p, "/rec/%s", name);
   pf = store->open(p, FILE_READ);
   if (!pf) { put_msg("cannot open file"); return; }
@@ -795,6 +816,7 @@ static void talk_cap_task(void *) {
 
 bool talk_cap_start(int16_t *buf, uint32_t max_samples) {
   if (rec.state != REC_IDLE || rec_playing || talk_playing || !tc_done || !buf) return false;
+  music_stop_for_rec();
   char err[48];
   if (!mic_open(err, sizeof err)) { snprintf(rec.mic, sizeof rec.mic, "mic: %s", err); return false; }
   tc_buf = buf; tc_max = max_samples; talk_cap_n = 0; tc_stop = false; tc_done = false;
@@ -835,6 +857,7 @@ static void talk_play_task(void *) {
 
 bool talk_play_start(const int16_t *pcm, uint32_t samples) {
   if (rec.state != REC_IDLE || rec_playing || talk_playing || !tc_done || !pcm || !samples) return false;
+  music_stop_for_rec();
   pinMode(PIN_PA, OUTPUT); digitalWrite(PIN_PA, LOW);
   i2s.setPins(PIN_BCK, PIN_WS, PIN_DOUT, PIN_DIN, PIN_MCK);
   i2s.setTimeout(1000);

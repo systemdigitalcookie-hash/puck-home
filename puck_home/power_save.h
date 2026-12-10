@@ -15,7 +15,7 @@ static bool ps_dimmed = false, ps_low = false;
 static bool ps_quiet_now = false;   // v13 (Thomas v55): screen on but untouched for 10 s and nothing busy -> 80 MHz, max Wi-Fi sleep, slower loop
 static int ps_wps = -1;             // Wi-Fi power-save mode we set: 1 normal modem sleep, 2 max
 extern volatile int rec_cpu_pin;    // recorder.cpp: > 0 while the SD card is mounting (the CPU clock must not change then)
-static bool ps_ota_busy() { return !strncmp(status_txt, "Updating", 8) || !strncmp(status_txt, "Checking", 8); }
+static bool ps_ota_busy() { return ota_active; }   // a Check update run (puck_home.ino)
 static void ps_load() { Preferences p; if (p.begin("puck", true)) { g_scr_ms = (uint32_t)p.getInt("scr", 60000); g_saver = p.getInt("saver", 1) != 0; p.end(); } }
 static void ps_cycle_screen() {     // 30 s -> 1 min -> 2 min -> 5 min -> never
   g_scr_ms = g_scr_ms == 30000 ? 60000 : g_scr_ms == 60000 ? 120000 : g_scr_ms == 120000 ? 300000 : g_scr_ms == 300000 ? 0 : 30000;
@@ -32,7 +32,7 @@ static bool ps_screen_hold() {      // keep the screen on
 }
 static int ps_dim_pos() { return max(1, g_bright / 3); }   // the dim step (half the timeout) is a third of the brightness
 static bool ps_heavy() {            // work that needs the full 240 MHz
-  return rec.state != REC_IDLE || rec_playing || talk_playing || ps_ota_busy() || pw_busy();
+  return music_active() || rec.state != REC_IDLE || rec_playing || talk_playing || ps_ota_busy() || fs_hot() || wn_wm_on() || pw_busy();
 }
 static int ps_cpu_for(bool idle_all, bool quiet) {   // quiet: screen dimmed/off and nothing busy
   if (!g_saver) return idle_all ? 80 : 240;           // saver off: 80 MHz only while the screen is off, otherwise as before
@@ -42,7 +42,7 @@ static int ps_cpu_for(bool idle_all, bool quiet) {   // quiet: screen dimmed/off
 // One line for Settings > Battery: what is running right now (CPU, Wi-Fi sleep mode, screen, recording)
 static void ps_now_text(char *o, size_t n) {
   const char *w = WiFi.status() != WL_CONNECTED ? "Wi-Fi off-line" : (int)WiFi.getSleep() == 0 ? "Wi-Fi awake" : (int)WiFi.getSleep() == 1 ? "Wi-Fi sleep min" : "Wi-Fi sleep max";
-  snprintf(o, n, "Now: %u MHz, %s, screen %s%s", (unsigned)getCpuFrequencyMhz(), w, sb_off ? "off" : (ps_dimmed ? "dim" : "on"), rec.state != REC_IDLE ? ", rec" : "");
+  snprintf(o, n, "Now: %u MHz, %s, screen %s%s%s", (unsigned)getCpuFrequencyMhz(), w, sb_off ? "off" : (ps_dimmed ? "dim" : "on"), music_active() ? ", music" : "", rec.state != REC_IDLE ? ", rec" : "");
 }
 static void ps_log() {
   static uint32_t t = 0; uint32_t now = millis();
@@ -80,7 +80,7 @@ static void ps_tick() {
   bool quiet = idle_all || dim_quiet || calm;
   ps_quiet_now = quiet;
   wn_hold = idle_all;
-  ps_codecs_idle_tick(rec.state != REC_IDLE || rec_playing || talk_playing);
+  ps_codecs_idle_tick(rec.state != REC_IDLE || rec_playing || talk_playing || music_active());
   int cpu = ps_cpu_for(idle_all, quiet);
   if (rec_cpu_pin == 0 && (int)getCpuFrequencyMhz() != cpu) {   // not while the SD card is mounting
     bool was_low = getCpuFrequencyMhz() <= 80 && ps_low;   // only after the screen-off idle state (a touch after the 10 s calm state must not trigger a Wi-Fi scan)

@@ -20,9 +20,9 @@ static void settings_load() {   // call before rec_init() so the mic gain applie
 static void settings_save_int(const char *k, int v) { Preferences p; if (p.begin("puck", false)) { p.putInt(k, v); p.end(); } }
 
 // ---------- list ----------
-enum { SET_SOUND = 0, SET_MIC, SET_DISPLAY, SET_STORAGE, SET_WIFI, SET_BATTERY, SET_ABOUT, SET_N };
-static const char *SET_TITLE[SET_N] = {"Sound", "Microphone", "Display", "Storage", "Wi-Fi", "Battery", "About"};
-static const char *SET_ICON[SET_N] = {LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_AUDIO, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_SD_CARD, LV_SYMBOL_WIFI, LV_SYMBOL_BATTERY_FULL, LV_SYMBOL_SETTINGS};
+enum { SET_MUSIC = 0, SET_SOUND, SET_MIC, SET_DISPLAY, SET_STORAGE, SET_WIFI, SET_UPLOAD, SET_BATTERY, SET_ABOUT, SET_N };   // v13: Music and Upload songs added
+static const char *SET_TITLE[SET_N] = {"Music", "Sound", "Microphone", "Display", "Storage", "Wi-Fi", "Add songs", "Battery", "About"};
+static const char *SET_ICON[SET_N] = {LV_SYMBOL_PLAY, LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_AUDIO, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_SD_CARD, LV_SYMBOL_WIFI, LV_SYMBOL_UPLOAD, LV_SYMBOL_BATTERY_FULL, LV_SYMBOL_SETTINGS};
 static lv_obj_t *set_sum[SET_N];
 static lv_obj_t *sub = NULL;          // open sub-screen (NULL when closed)
 static int sub_kind = -1;
@@ -30,6 +30,9 @@ static lv_obj_t *sub_val[6], *sub_lbl, *sub_slider, *sub_bar, *sub_hint;
 static lv_obj_t *st_msg = NULL;       // v13: Storage: SD card message (scrolls when it is long)
 static lv_obj_t *ota_lbl = NULL;      // About: OTA status line (NULL when About is closed)
 static void sub_open(int kind);
+// v13: Music + Add songs screens (music_ui.h is included after this file)
+static void mu_build(); static void mu_close(); static void mu_refresh(); static void mu_tick(uint32_t now); static void mu_summary(char *o, size_t n);
+static void up_build(); static void up_refresh();
 
 static void set_row_cb(lv_event_t *e) { sub_open((int)(intptr_t)lv_event_get_user_data(e)); }
 
@@ -68,6 +71,8 @@ static void fmt_gb(char *o, size_t n, uint64_t b) {
 
 static void settings_summaries() {   // 1 Hz while the Settings page is visible
   char b[64];
+  { char m[64]; mu_summary(m, sizeof m); ui_set_text(set_sum[SET_MUSIC], m); }
+  ui_set_text(set_sum[SET_UPLOAD], fs_on ? "On: see the address" : "From a phone or computer");
   snprintf(b, sizeof b, "Volume %d", (int)g_spk_volume); ui_set_text(set_sum[SET_SOUND], b);
   snprintf(b, sizeof b, "Gain %d dB", (int)g_mic_gain); ui_set_text(set_sum[SET_MIC], b);
   snprintf(b, sizeof b, "Brightness %d%%", g_bright); ui_set_text(set_sum[SET_DISPLAY], b);
@@ -94,6 +99,8 @@ static void sub_close() {
   if (mt_state == 2 || talk_playing) talk_play_stop();
   mt_state = 0;
   if (sub_kind == SET_WIFI) wf_close();
+  if (sub_kind == SET_MUSIC) mu_close();
+  if (sub_kind == SET_UPLOAD && (fs_on || fs_req == 1)) fs_req = 2;   // leaving the page closes the upload web page
   lv_obj_del_async(sub); sub = NULL; sub_kind = -1; ota_lbl = NULL; st_msg = NULL; sub_slider = sub_bar = sub_hint = sub_lbl = NULL;
   for (int i = 0; i < NPAGES; i++) lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
 }
@@ -115,8 +122,8 @@ static void kv_row(int i, const char *key) {
   ui_divider(sub, 236, y + 26);
 }
 
-static lv_obj_t *mk_slider(int y, int lo, int hi, int v) {
-  lv_obj_t *s = lv_slider_create(sub);
+static lv_obj_t *mk_slider(lv_obj_t *par, int y, int lo, int hi, int v) {   // v13: parent parameter (the Music volume panel)
+  lv_obj_t *s = lv_slider_create(par);
   lv_obj_set_size(s, 210, 6); lv_obj_align(s, LV_ALIGN_TOP_MID, 0, y);
   lv_slider_set_range(s, lo, hi); lv_slider_set_value(s, v, LV_ANIM_OFF);
   theme_bar(s, 8);   // pink track + fill
@@ -202,6 +209,10 @@ static void sub_refresh() {   // 1 Hz live values
       if (sd_remount_n) { snprintf(d, sizeof d, "[try %d] %s", sd_remount_n, msg); msg = d; }
       ui_set_text(st_msg, msg); lv_obj_set_style_text_color(st_msg, lv_color_hex(!strncmp(rec.sd, "SD OK", 5) ? C_TEXT : C_RED), 0);
     }
+  } else if (sub_kind == SET_MUSIC) {
+    /* mu_tick() drives the Music screen */
+  } else if (sub_kind == SET_UPLOAD) {
+    up_refresh();
   } else if (sub_kind == SET_WIFI) {
     wf_status();
   } else if (sub_kind == SET_BATTERY) {
@@ -222,6 +233,8 @@ static void sub_refresh() {   // 1 Hz live values
 static void sub_tick() {
   if (!sub) return;
   if (sub_kind == SET_WIFI) wf_tick();
+  if (sub_kind == SET_MUSIC) mu_tick(millis());
+  if (sub_kind == SET_UPLOAD) { static uint32_t ut = 0; if (millis() - ut > 250) { ut = millis(); up_refresh(); } }
   if (sub_bar) lv_bar_set_value(sub_bar, talk_level, LV_ANIM_OFF);
   if (sub_kind == SET_MIC) {
     if (mt_state == 1 && (talk_cap_n >= MT_SAMPLES || millis() - mt_t0 > 3200)) {
@@ -252,11 +265,17 @@ static void sub_open(int kind) {
   ui_divider(sub, 220, 62);
   char b[48];
   switch (kind) {
+    case SET_MUSIC:
+      mu_build(); mu_refresh();
+      break;
+    case SET_UPLOAD:
+      up_build();
+      break;
     case SET_SOUND:
       ui_label(sub, &lv_font_montserrat_14, C_GREY, 0, "Volume"); lv_obj_align(lv_obj_get_child(sub, -1), LV_ALIGN_TOP_MID, -70, 92);
       snprintf(b, sizeof b, "%d", (int)g_spk_volume);
       sub_lbl = ui_label(sub, &lv_font_montserrat_14, C_TEXT, 0, b); lv_obj_align(sub_lbl, LV_ALIGN_TOP_MID, 80, 92);
-      sub_slider = mk_slider(128, 0, 100, g_spk_volume);
+      sub_slider = mk_slider(sub, 128, 0, 100, g_spk_volume);
       lv_obj_add_event_cb(sub_slider, vol_cb, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_add_event_cb(sub_slider, vol_cb, LV_EVENT_RELEASED, NULL);
       { lv_obj_t *t = ui_btn(sub, 150, 36, "Test speaker", NULL); lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 176); lv_obj_add_event_cb(t, test_spk_cb, LV_EVENT_CLICKED, NULL); }
       sub_hint = ui_label(sub, &lv_font_montserrat_12, C_GREY, 220, ""); lv_obj_align(sub_hint, LV_ALIGN_TOP_MID, 0, 226);
@@ -265,7 +284,7 @@ static void sub_open(int kind) {
       ui_label(sub, &lv_font_montserrat_14, C_GREY, 0, "Gain"); lv_obj_align(lv_obj_get_child(sub, -1), LV_ALIGN_TOP_MID, -76, 92);
       snprintf(b, sizeof b, "%d dB", (int)g_mic_gain);
       sub_lbl = ui_label(sub, &lv_font_montserrat_14, C_TEXT, 0, b); lv_obj_align(sub_lbl, LV_ALIGN_TOP_MID, 74, 92);
-      sub_slider = mk_slider(128, 0, 20, g_mic_gain / 3);   // 0..60 dB in 3 dB steps
+      sub_slider = mk_slider(sub, 128, 0, 20, g_mic_gain / 3);   // 0..60 dB in 3 dB steps
       lv_obj_add_event_cb(sub_slider, gain_cb, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_add_event_cb(sub_slider, gain_cb, LV_EVENT_RELEASED, NULL);
       ui_label(sub, &lv_font_montserrat_12, C_GREY, 0, "Level"); lv_obj_align(lv_obj_get_child(sub, -1), LV_ALIGN_TOP_MID, 0, 158);
       sub_bar = lv_bar_create(sub); lv_obj_set_size(sub_bar, 210, 8); lv_obj_align(sub_bar, LV_ALIGN_TOP_MID, 0, 178);
@@ -279,7 +298,7 @@ static void sub_open(int kind) {
       ui_label(sub, &lv_font_montserrat_14, C_GREY, 0, "Brightness"); lv_obj_align(lv_obj_get_child(sub, -1), LV_ALIGN_TOP_MID, -60, 92);
       snprintf(b, sizeof b, "%d%%", g_bright);
       sub_lbl = ui_label(sub, &lv_font_montserrat_14, C_TEXT, 0, b); lv_obj_align(sub_lbl, LV_ALIGN_TOP_MID, 80, 92);
-      sub_slider = mk_slider(128, 1, 100, g_bright);
+      sub_slider = mk_slider(sub, 128, 1, 100, g_bright);
       lv_obj_add_event_cb(sub_slider, bright_cb, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_add_event_cb(sub_slider, bright_cb, LV_EVENT_RELEASED, NULL);
       // v13: screen timeout + Power saver (buttons 170x36 + 6 px ext. click area = 182x48 hit, well inside the 150 px safe circle), BOOT help
       { lv_obj_t *l = NULL; lv_obj_t *t = ui_btn(sub, 170, 36, ps_screen_text(), &l); lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 156); lv_obj_set_ext_click_area(t, 6); lv_obj_add_event_cb(t, ps_scr_cb, LV_EVENT_CLICKED, l); }

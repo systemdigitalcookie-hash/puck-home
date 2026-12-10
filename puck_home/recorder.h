@@ -55,6 +55,8 @@ extern volatile int g_spk_volume;   // 0..100, applied at next playback start
 extern volatile int g_mic_gain;     // total mic gain dB 0..60 (PGA <=33 dB + ES7210 digital), applied at next mic open
 bool rec_sd_remount(char *o, size_t n);   // v13 Settings > Storage "Remount SD": unmount, mount + write test again, re-point the recorder; never formats
 extern volatile int rec_cpu_pin;          // v13: > 0 while the SD card is mounting: power_save.h keeps the CPU at 240 MHz and leaves the clock alone
+bool rec_sd_space(uint64_t *tot, uint64_t *fr);   // v13 (Thomas v35): card size/free from the card's own FatFs drive (the upload page)
+extern "C" bool rec_sd_recover();   // v13 (Thomas v55): music player: forget a sticky SD failure and mount again
 const char *rec_sd_mode();                // v13: "4-bit 20 MHz" etc. of the current mount
 uint64_t rec_free_bytes();
 uint64_t rec_total_bytes();
