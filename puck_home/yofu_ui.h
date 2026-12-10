@@ -1,7 +1,6 @@
-// Yofu face flow (v9): v8 consent/listen/micoff/time plus Kawaii, Wisp, Berry, Night.
-// Vertical cycle: Listening/Mic-off ↔ 12:15 ↔ Kawaii ↔ Wisp ↔ Berry ↔ Night.
-// After recording stops: Mic off for ~1.5 s, then auto-return to consent.
-// Swipe up/down changes the stop (character or time); tap on a character cycles its expression.
+// Yofu flow (v12): Home is Kawaii; swipe up/down cycles Kawaii, Wisp, Berry, Night.
+// Tap on a character cycles its expression. Time (12:15) and Can I listen? are
+// their own horizontal pages. After recording stops: Mic off 5 s, then consent (double-tap resumes during that window).
 // Included from puck_home.ino after recorder_ui.h / settings_ui.h.
 // Gestures are touch-only (the side buttons are glued). OTA / Wi-Fi are untouched.
 #pragma once
@@ -9,6 +8,7 @@
 #include "yofu_art.h"
 #include "yofu_chars.h"
 #include "kawaii_expr.h"
+#include "Touch_CST816.h"
 
 #define C_IVORY  0xF7F2FB
 #define C_INK    0x16101F
@@ -20,33 +20,38 @@
 #define YF_HOLD_MS   1500
 #define YF_DTAP_MS   380
 #define YF_TAP_MOVE  14
-#define YF_SWIPE_MIN 54    // 15% of 360
-#define YF_SWIPE_MS  900
-#define YF_MICOFF_MS 1500   // brief Mic off after stop, then back to consent
+#define YF_SWIPE_MIN 40    // a short but clear vertical flick is enough
+#define YF_SWIPE_MS  2000
+#define YF_MICOFF_MS 5000   // Mic off after stop, then back to consent; double-tap still resumes
 
-enum { YF_CONSENT = 0, YF_LISTEN, YF_MICOFF, YF_TIME, YF_KAWAII, YF_WISP, YF_BERRY, YF_NIGHT };
+enum { YF_CONSENT = 0, YF_LISTEN, YF_MICOFF, YF_TIME, YF_KAWAII, YF_WISP, YF_BERRY, YF_NIGHT, YF_LOCAL0 };
 
-static int yf_state = YF_CONSENT, yf_before_time = YF_CONSENT;
-static int yf_expr[YF_NCHAR] = {0, 0, 0};   // remembered per Wisp/Berry/Night (01 = default)
+// Optional local-only characters (kept out of the public repo): puck_home/local_chars.h is gitignored and only
+// compiled in with -DPUCK_LOCAL_CHARS. It defines YF_NLOCAL and yf_local_z[YF_NLOCAL][YF_NEXPR]. Public builds: none.
+#ifdef PUCK_LOCAL_CHARS
+#include "local_chars.h"
+#else
+#define YF_NLOCAL 0
+#endif
+#define YF_LAST (YF_NIGHT + YF_NLOCAL)
+
+static int yf_state = YF_KAWAII;           // Home tile character stop
+static int yf_listen_state = YF_CONSENT;   // Can I listen? tile
+static int yf_expr[YF_NCHAR + YF_NLOCAL];   // remembered per Wisp/Berry/Night (+ local characters); 0 = default
 static int yf_kawaii_expr = 0;              // 0 default, 1 wink, 2 sleepy, 3 happy
 static lv_obj_t *yf_page, *yf_consent, *yf_listen, *yf_micoff, *yf_time, *yf_chars, *yf_cimg;
 static lv_obj_t *yf_kawaii, *yf_k_eyes, *yf_k_hi, *yf_k_mouth, *yf_kdot;
 static lv_obj_t *yf_hold, *yf_dot, *yf_pulse, *yf_glow, *yf_tdot, *yf_cdot;
 static uint32_t yf_micoff_t = 0;            // millis when Mic off was shown; 0 = no auto-return
 static int yf_prev_rec = REC_IDLE;
-static bool yf_pressing = false, yf_moved = false, yf_hold_fired = false, yf_was_down = false;
+static bool yf_pressing = false, yf_moved = false, yf_hold_fired = false, yf_was_down = false, yf_gestured = false;
 static uint32_t yf_press_t = 0, yf_last_tap = 0;
 static int yf_press_x = 0, yf_press_y = 0;
+static int yf_last_x = 0, yf_last_y = 0;   // last valid point during the press (CST816 may drop the lift coord)
 
-static int yf_is_char(int s) { return s >= YF_KAWAII && s <= YF_NIGHT; }
-static int yf_is_zchar(int s) { return s >= YF_WISP && s <= YF_NIGHT; }
+static int yf_is_char(int s) { return s >= YF_KAWAII && s <= YF_LAST; }
+static int yf_is_zchar(int s) { return s >= YF_WISP && s <= YF_LAST; }
 static int yf_char_id(int s) { return s - YF_WISP; }
-
-static int yf_status_state(void) {
-  if (rec.state == REC_RECORDING || rec.state == REC_PAUSED) return YF_LISTEN;
-  if (yf_micoff_t) return YF_MICOFF;   // brief post-stop screen
-  return YF_CONSENT;                   // idle status stop is "Can I listen?"
-}
 
 static lv_obj_t *yf_put(lv_obj_t *p, const lv_img_dsc_t *src, int x, int y, uint32_t col, bool tint) {
   lv_obj_t *o = lv_img_create(p);
@@ -73,14 +78,15 @@ static lv_obj_t *yf_panel(lv_obj_t *p) {
 }
 
 static void yf_show(int s);
+static void yf_show_listen(int s);
 
 static void yf_start_listen() {
   if (rec.state == REC_IDLE) rec_start();     // real capture (same recorder as the Recorder page)
-  yf_show(YF_LISTEN);
+  yf_show_listen(YF_LISTEN);                  // stay on the Can I listen? tile — never jump to Home
 }
 
 static void yf_go_micoff_then_consent(void) {
-  yf_show(YF_MICOFF);
+  yf_show_listen(YF_MICOFF);
   yf_micoff_t = millis();
 }
 
@@ -281,9 +287,28 @@ static void yf_build_chars(lv_obj_t *s) {
   lv_obj_add_flag(yf_cdot, LV_OBJ_FLAG_HIDDEN);
 }
 
+static bool yf_char_load_any(int ch, int ex) {
+  if (ch < YF_NCHAR) return yf_char_load(ch, ex);
+#if YF_NLOCAL > 0
+  int l = ch - YF_NCHAR;
+  if (l < 0 || l >= YF_NLOCAL || ex < 0 || ex >= YF_NEXPR) return false;
+  int key = 1000 + l * YF_NEXPR + ex;
+  if (key == yf_char_loaded && yf_char_ram) return true;
+  if (!yf_char_init()) return false;
+  const yf_zimg_t *z = &yf_local_z[l][ex];
+  size_t n = tinfl_decompress_mem_to_mem(yf_char_ram, YF_CHAR_BYTES, z->z, z->zlen,
+      TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+  if (n != (size_t)YF_CHAR_BYTES) return false;
+  yf_char_loaded = key;
+  return true;
+#else
+  return false;
+#endif
+}
+
 static void yf_show_char(int ch) {
   int ex = yf_expr[ch];
-  if (yf_char_load(ch, ex) && yf_cimg) {
+  if (yf_char_load_any(ch, ex) && yf_cimg) {
     lv_img_set_src(yf_cimg, &yf_char_dsc);
     lv_obj_invalidate(yf_cimg);
   }
@@ -293,83 +318,62 @@ static void yf_show_char(int ch) {
   }
 }
 
+static void yf_flag_hidden(lv_obj_t *o, bool hidden) {
+  if (!o) return;
+  if (hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void yf_show_listen(int s) {
+  yf_listen_state = s;
+  if (s != YF_MICOFF) yf_micoff_t = 0;
+  yf_flag_hidden(yf_consent, s != YF_CONSENT);
+  yf_flag_hidden(yf_listen,  s != YF_LISTEN);
+  yf_flag_hidden(yf_micoff,  s != YF_MICOFF);
+  if (yf_hold) {
+    lv_arc_set_value(yf_hold, 0);
+    lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
 static void yf_show(int s) {
   yf_state = s;
-  if (s != YF_MICOFF) yf_micoff_t = 0;   // leaving Mic off cancels the auto-return
-  lv_obj_add_flag(yf_consent, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_add_flag(yf_listen,  LV_OBJ_FLAG_HIDDEN);
-  lv_obj_add_flag(yf_micoff,  LV_OBJ_FLAG_HIDDEN);
-  lv_obj_add_flag(yf_time,    LV_OBJ_FLAG_HIDDEN);
-  if (yf_chars) lv_obj_add_flag(yf_chars, LV_OBJ_FLAG_HIDDEN);
-  if (yf_kawaii) lv_obj_add_flag(yf_kawaii, LV_OBJ_FLAG_HIDDEN);
-  if (s == YF_CONSENT) lv_obj_clear_flag(yf_consent, LV_OBJ_FLAG_HIDDEN);
-  if (s == YF_LISTEN)  lv_obj_clear_flag(yf_listen,  LV_OBJ_FLAG_HIDDEN);
-  if (s == YF_MICOFF)  lv_obj_clear_flag(yf_micoff,  LV_OBJ_FLAG_HIDDEN);
-  if (s == YF_TIME)    lv_obj_clear_flag(yf_time,    LV_OBJ_FLAG_HIDDEN);
+  yf_flag_hidden(yf_chars, true);
+  yf_flag_hidden(yf_kawaii, true);
   if (s == YF_KAWAII && yf_kawaii) {
-    lv_obj_clear_flag(yf_kawaii, LV_OBJ_FLAG_HIDDEN);
+    yf_flag_hidden(yf_kawaii, false);
     yf_kawaii_apply();
   }
   if (yf_is_zchar(s) && yf_chars) {
-    lv_obj_clear_flag(yf_chars, LV_OBJ_FLAG_HIDDEN);
+    yf_flag_hidden(yf_chars, false);
     yf_show_char(yf_char_id(s));
   }
-  if (yf_tdot) {
-    if (s == YF_TIME && rec.state == REC_RECORDING) lv_obj_clear_flag(yf_tdot, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(yf_tdot, LV_OBJ_FLAG_HIDDEN);
-  }
-  lv_arc_set_value(yf_hold, 0);
-  lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
 }
 
-// Vertical cycle. Status (Listening while rec, else Consent) and the 12:15
-// demo clock stay the first two stops; then Kawaii, Wisp, Berry, Night Mode.
-// Swipe up (dy < 0) advances; swipe down goes the other way, so Time swipe-down
-// still returns to Listening (or Consent when idle) as in v8.
-#define YF_CYCLE_N 6
-static int yf_cycle_index(void) {
-  if (yf_state == YF_LISTEN || yf_state == YF_MICOFF || yf_state == YF_CONSENT) return 0;
-  if (yf_state == YF_TIME) return 1;
-  if (yf_state == YF_KAWAII) return 2;
-  if (yf_state == YF_WISP) return 3;
-  if (yf_state == YF_BERRY) return 4;
-  if (yf_state == YF_NIGHT) return 5;
-  return -1;
-}
+// Home tile only: Kawaii, Wisp, Berry, Night Mode.
+// Swipe up (dy < 0) advances; swipe down goes the other way.
+#define YF_HOME_N (4 + YF_NLOCAL)
+static int yf_home_index(void) { return yf_is_char(yf_state) ? yf_state - YF_KAWAII : 0; }   // enum order = cycle order
 static void yf_cycle_by(int dir) {
-  int i = yf_cycle_index();
-  if (i < 0) return;
-  i = (i + dir + YF_CYCLE_N) % YF_CYCLE_N;
-  if (i == 0) yf_show(yf_status_state());
-  else if (i == 1) yf_show(YF_TIME);
-  else if (i == 2) yf_show(YF_KAWAII);
-  else yf_show(YF_WISP + (i - 3));
+  if (!yf_is_char(yf_state)) yf_state = YF_KAWAII;
+  int i = yf_home_index();
+  i = (i + dir + YF_HOME_N) % YF_HOME_N;
+  int next = YF_KAWAII + i;
+  Serial.printf("[yofu] cycle %d -> %d\n", yf_state, next);
+  yf_show(next);
 }
 
-static void yf_go_time() {   // kept for compatibility; swipe now uses the cycle
-  if (yf_state != YF_TIME) { yf_before_time = yf_state; yf_show(YF_TIME); }
-}
-static void yf_leave_time() {
-  if (yf_state == YF_TIME) yf_show(yf_before_time == YF_CONSENT ? yf_status_state() : yf_before_time);
+static void yf_on_gesture(lv_event_t *e) {
+  (void)e;
+  lv_indev_t *in = lv_indev_get_act();
+  if (!in) return;
+  lv_dir_t dir = lv_indev_get_gesture_dir(in);
+  if (dir == LV_DIR_TOP) { yf_gestured = true; yf_cycle_by(1); lv_indev_wait_release(in); }
+  else if (dir == LV_DIR_BOTTOM) { yf_gestured = true; yf_cycle_by(-1); lv_indev_wait_release(in); }
+  // LEFT/RIGHT: leave them for the tileview
 }
 
-static void yofu_build(lv_obj_t *t) {
-  yf_page = t;
-  lv_obj_set_style_bg_color(t, lv_color_hex(C_IVORY), 0);
-  lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
-  yf_consent = yf_panel(t);
-  yf_listen  = yf_panel(t);
-  yf_micoff  = yf_panel(t);
-  yf_time    = yf_panel(t);
-  yf_kawaii  = yf_panel(t);
-  yf_chars   = yf_panel(t);
-  yf_build_consent(yf_consent);
-  yf_build_listen(yf_listen);
-  yf_build_micoff(yf_micoff);
-  yf_build_time(yf_time);
-  yf_build_kawaii(yf_kawaii);
-  yf_build_chars(yf_chars);
-  // hold-to-stop progress ring around the edge (hidden until a hold starts)
+static void yf_make_hold(lv_obj_t *t) {
   yf_hold = lv_arc_create(t);
   lv_obj_remove_style_all(yf_hold);
   lv_obj_set_size(yf_hold, 356, 356);
@@ -386,21 +390,76 @@ static void yofu_build(lv_obj_t *t) {
   lv_obj_set_style_arc_opa(yf_hold, LV_OPA_TRANSP, LV_PART_KNOB);
   lv_obj_set_style_pad_all(yf_hold, 0, LV_PART_KNOB);
   lv_obj_clear_flag(yf_hold, LV_OBJ_FLAG_CLICKABLE);
-  yf_show(YF_CONSENT);
-}
-
-static void yofu_leave_tile() {   // leaving the Face tile: cancel an in-progress hold; keep the vertical stop
-  yf_pressing = false;
   lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void yofu_home() {   // screen-button long press: back to consent (if not mid-recording)
+static void yofu_build_home(lv_obj_t *t) {
+  yf_page = t;
+  lv_obj_set_style_bg_color(t, lv_color_hex(C_IVORY), 0);
+  lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+  lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+  yf_kawaii = yf_panel(t);
+  yf_chars  = yf_panel(t);
+  yf_build_kawaii(yf_kawaii);
+  yf_build_chars(yf_chars);
+  lv_obj_add_event_cb(t, yf_on_gesture, LV_EVENT_GESTURE, NULL);
+  lv_obj_add_event_cb(yf_kawaii, yf_on_gesture, LV_EVENT_GESTURE, NULL);
+  lv_obj_add_event_cb(yf_chars, yf_on_gesture, LV_EVENT_GESTURE, NULL);
+  yf_show(YF_KAWAII);
+}
+
+static void yofu_build_time(lv_obj_t *t) {
+  lv_obj_set_style_bg_color(t, lv_color_hex(C_IVORY), 0);
+  lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+  lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+  yf_time = yf_panel(t);
+  yf_build_time(yf_time);
+  yf_flag_hidden(yf_time, false);
+}
+
+static void yofu_build_listen(lv_obj_t *t) {
+  lv_obj_set_style_bg_color(t, lv_color_hex(C_IVORY), 0);
+  lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+  lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+  yf_consent = yf_panel(t);
+  yf_listen  = yf_panel(t);
+  yf_micoff  = yf_panel(t);
+  yf_build_consent(yf_consent);
+  yf_build_listen(yf_listen);
+  yf_build_micoff(yf_micoff);
+  yf_make_hold(t);
+  yf_show_listen(YF_CONSENT);
+}
+
+static void yofu_leave_tile() {   // leaving Home / Listen: cancel an in-progress hold or press
+  yf_pressing = false;
+  if (yf_hold) lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void yofu_home() {   // screen-button long press: Home Kawaii (if not mid-recording)
   if (rec.state == REC_IDLE) {
-    yf_expr[0] = yf_expr[1] = yf_expr[2] = 0;
+    for (int k = 0; k < YF_NCHAR + YF_NLOCAL; k++) yf_expr[k] = 0;
     yf_kawaii_expr = 0;
     yf_micoff_t = 0;
-    yf_show(YF_CONSENT);
+    yf_show(YF_KAWAII);
+    yf_show_listen(YF_CONSENT);
   }
+}
+
+// Consume a CST816 hardware swipe or a measured vertical flick.
+// Returns true if a home-tile cycle happened (caller should not also treat it as a tap).
+static bool yf_try_vert_swipe(int dx, int dy, uint32_t el, GESTURE gest) {
+  int ady = dy < 0 ? -dy : dy;
+  int adx = dx < 0 ? -dx : dx;
+  bool hw = (gest == SWIPE_UP || gest == SWIPE_DOWN);
+  bool measured = (ady >= YF_SWIPE_MIN && ady > (adx * 6) / 5 && el < YF_SWIPE_MS);
+  if (!hw && !measured) return false;
+  int dir;
+  if (hw) dir = (gest == SWIPE_UP) ? 1 : -1;
+  else dir = (dy < 0) ? 1 : -1;
+  Serial.printf("[yofu] swipe dy=%d dx=%d el=%u gest=%d dir=%d\n", dy, dx, (unsigned)el, (int)gest, dir);
+  yf_cycle_by(dir);
+  return true;
 }
 
 static void yofu_tick(uint32_t now, int page) {
@@ -412,80 +471,100 @@ static void yofu_tick(uint32_t now, int page) {
     down = (in->proc.state == LV_INDEV_STATE_PRESSED);
     lv_indev_get_point(in, &p);
   }
-  bool on_face = (page == PG_FACE);
-  if (on_face && down && !yf_was_down) {
-    yf_pressing = true; yf_moved = false; yf_hold_fired = false;
+  // CST816 may report (0,0) or drop the last sample; keep the last in-range point.
+  if (down && (p.x != 0 || p.y != 0)) { yf_last_x = p.x; yf_last_y = p.y; }
+  else {
+    uint16_t tx = 0, ty = 0;
+    Touch_PeekLastPoint(&tx, &ty);
+    if (tx || ty) { yf_last_x = (int)tx; yf_last_y = (int)ty; }
+  }
+
+  bool on_home = (page == PG_HOME);
+  bool on_listen = (page == PG_LISTEN);
+  bool on_yofu = on_home || on_listen;
+
+  if (on_yofu && down && !yf_was_down) {
+    yf_pressing = true; yf_moved = false; yf_hold_fired = false; yf_gestured = false;
     yf_press_t = now; yf_press_x = p.x; yf_press_y = p.y;
+    yf_last_x = p.x; yf_last_y = p.y;
+    Serial.printf("[yofu] down %d,%d page=%d\n", p.x, p.y, page);
   }
   if (yf_pressing && down) {
-    int dx = p.x - yf_press_x, dy = p.y - yf_press_y;
+    int dx = yf_last_x - yf_press_x, dy = yf_last_y - yf_press_y;
     if (dx * dx + dy * dy > YF_TAP_MOVE * YF_TAP_MOVE) yf_moved = true;
-    bool rec_on = (rec.state == REC_RECORDING);
-    bool can_hold = (yf_state == YF_LISTEN) ||
-                    ((yf_state == YF_TIME || yf_is_char(yf_state)) && rec_on);
-    if (on_face && can_hold && !yf_moved && !yf_hold_fired) {
+    bool can_hold = on_listen && (yf_listen_state == YF_LISTEN) &&
+                    (rec.state == REC_RECORDING || rec.state == REC_PAUSED);
+    if (can_hold && !yf_moved && !yf_hold_fired && yf_hold) {
       uint32_t el = now - yf_press_t;
       int pct = (int)((el >= YF_HOLD_MS) ? 100 : (el * 100) / YF_HOLD_MS);
       lv_arc_set_value(yf_hold, pct);
       if (pct >= 4) lv_obj_clear_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
       if (el >= YF_HOLD_MS) { yf_hold_fired = true; yf_pressing = false; yf_stop_listen(); }
-    } else if (yf_moved) {
+    } else if (yf_moved && yf_hold) {
       lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
       lv_arc_set_value(yf_hold, 0);
     }
   }
   if (yf_was_down && !down) {
-    // release
-    if (on_face && yf_pressing && !yf_hold_fired) {
-      int dx = p.x - yf_press_x, dy = p.y - yf_press_y;
+    GESTURE gest = Touch_TakeGesture();
+    if (yf_pressing && !yf_hold_fired && !yf_gestured) {
+      int dx = yf_last_x - yf_press_x, dy = yf_last_y - yf_press_y;
       uint32_t el = now - yf_press_t;
-      if (yf_moved && (dy < 0 ? -dy : dy) >= YF_SWIPE_MIN && (dy < 0 ? -dy : dy) > ((dx < 0 ? -dx : dx) * 6) / 5 && el < YF_SWIPE_MS) {
-        if (!yf_micoff_t) yf_cycle_by(dy < 0 ? 1 : -1);   // up = next, down = previous; frozen during brief Mic off
-      } else if (!yf_moved && yf_state == YF_MICOFF) {
-        if (now - yf_last_tap < YF_DTAP_MS && yf_last_tap) { yf_last_tap = 0; yf_micoff_t = 0; yf_start_listen(); }
-        else yf_last_tap = now;
-      } else if (!yf_moved && yf_state == YF_KAWAII) {
+      bool swiped = false;
+      if (on_home) swiped = yf_try_vert_swipe(dx, dy, el, gest);
+      else if (gest == SWIPE_UP || gest == SWIPE_DOWN) {
+        // leftover hardware swipe on another page: consume, do not cycle
+      }
+      if (!swiped && !yf_moved && on_listen && yf_listen_state == YF_MICOFF) {
+        if (now - yf_last_tap < YF_DTAP_MS && yf_last_tap) {
+          yf_last_tap = 0; yf_micoff_t = 0; yf_start_listen();
+          Serial.printf("[yofu] double-tap resume\n");
+        } else yf_last_tap = now;
+      } else if (!swiped && !yf_moved && on_home && yf_state == YF_KAWAII) {
         yf_kawaii_expr = (yf_kawaii_expr + 1) % 4;
         yf_kawaii_apply();
-      } else if (!yf_moved && yf_is_zchar(yf_state)) {
+        Serial.printf("[yofu] tap kawaii expr=%d\n", yf_kawaii_expr);
+      } else if (!swiped && !yf_moved && on_home && yf_is_zchar(yf_state)) {
         int ch = yf_char_id(yf_state);
         yf_expr[ch] = (yf_expr[ch] + 1) % YF_NEXPR;
         yf_show_char(ch);
+        Serial.printf("[yofu] tap char=%d expr=%d\n", ch, yf_expr[ch]);
       }
     }
     yf_pressing = false;
-    lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
-    lv_arc_set_value(yf_hold, 0);
+    if (yf_hold) {
+      lv_obj_add_flag(yf_hold, LV_OBJ_FLAG_HIDDEN);
+      lv_arc_set_value(yf_hold, 0);
+    }
   }
-  if (!on_face) yofu_leave_tile();
+  if (!on_yofu) yofu_leave_tile();
   yf_was_down = down;
 
-  // --- recording stopped from anywhere (hold, No, Recorder page, etc.) ---
+  // --- recording stopped from the listen page (hold, No) ---
   int st = rec.state;
   if ((yf_prev_rec == REC_RECORDING || yf_prev_rec == REC_PAUSED || yf_prev_rec == REC_FINALIZING)
       && st == REC_IDLE) {
-    if (yf_state != YF_CONSENT && yf_state != YF_MICOFF)
+    if (yf_listen_state == YF_LISTEN)
       yf_go_micoff_then_consent();
   }
   yf_prev_rec = st;
 
   // --- brief Mic off, then auto-return to consent ---
-  if (yf_state == YF_MICOFF && yf_micoff_t) {
+  if (yf_listen_state == YF_MICOFF && yf_micoff_t) {
     bool wait_dtap = (yf_last_tap && (now - yf_last_tap) < YF_DTAP_MS);
     if (!yf_pressing && !wait_dtap && (now - yf_micoff_t) >= YF_MICOFF_MS) {
       yf_micoff_t = 0;
-      yf_show(YF_CONSENT);
+      yf_show_listen(YF_CONSENT);
     }
   }
 
   // --- listening pulse ---
-  if (yf_state == YF_LISTEN && yf_dot) {
+  if (yf_listen_state == YF_LISTEN && yf_dot) {
     uint32_t ph = now % 1600;
     int r = 10 + (int)(ph * 20 / 1600);
     int opa = (int)((1600 - ph) * 90 / 1600);
     lv_obj_set_size(yf_pulse, r * 2, r * 2);
     lv_obj_set_style_border_opa(yf_pulse, opa, 0);
-    // keep the ring centred on the same point as the dot
     lv_obj_set_pos(yf_pulse, lv_obj_get_x(yf_dot) + 10 - r, lv_obj_get_y(yf_dot) + 10 - r);
     int beat = 9 + (int)(2.2f * (0.5f + 0.5f * sinf(now / 255.0f)));
     lv_obj_set_size(yf_dot, beat * 2, beat * 2);

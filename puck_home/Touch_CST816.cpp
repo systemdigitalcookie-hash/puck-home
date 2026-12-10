@@ -2,6 +2,19 @@
 
 struct CST816_Touch touch_data = {0};
 uint8_t Touch_interrupts=0;
+static GESTURE touch_latched_gesture = NONE;
+static uint16_t touch_last_x = 0, touch_last_y = 0;
+
+GESTURE Touch_TakeGesture(void) {
+  GESTURE g = touch_latched_gesture;
+  touch_latched_gesture = NONE;
+  return g;
+}
+void Touch_PeekLastPoint(uint16_t *x, uint16_t *y) {
+  if (x) *x = touch_last_x;
+  if (y) *y = touch_last_y;
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // I2C
@@ -87,9 +100,11 @@ uint8_t Touch_Read_Data(void) {
   uint8_t buf[6];
   uint8_t touchpad_cnt = 0;
   I2C_Read_Touch(CST816_ADDR, CST816_REG_GestureID, buf, 6);
-  /* touched gesture */
-  if (buf[0] != 0x00) 
+  /* touched gesture — CST816 often reports this on lift and drops the point count */
+  if (buf[0] != 0x00) {
     touch_data.gesture = (GESTURE)buf[0];
+    touch_latched_gesture = (GESTURE)buf[0];
+  }
   if (buf[1] != 0x00) {        
     noInterrupts(); 
     /* Number of touched points */
@@ -99,9 +114,9 @@ uint8_t Touch_Read_Data(void) {
     /* Fill coordinates */
     touch_data.x = ((buf[2] & 0x0F) << 8) + buf[3];               
     touch_data.y = ((buf[4] & 0x0F) << 8) + buf[5];
-      
+    touch_last_x = touch_data.x;
+    touch_last_y = touch_data.y;
     interrupts(); 
-    // printf(" points=%d \r\n",touch_data.points);
   }
   return true;
 }

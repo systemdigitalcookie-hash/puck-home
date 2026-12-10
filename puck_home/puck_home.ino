@@ -1,4 +1,4 @@
-// Puck Home: Recorder, Yofu face flow (start), Clock, Settings. OTA from GitHub releases.
+// Puck Home: Home (Kawaii), Time, Can I listen?, Notes, Mood, Recorder, Music, Settings. OTA from GitHub releases.
 // AI/beginners: read AGENTS.md before editing. Keep the OTA code (ota_once / ota_run / check_update / net_task) intact.
 #include "Display_ST77916.h"
 #include "LVGL_Driver.h"
@@ -179,15 +179,19 @@ static void fmt_dur(char *out, size_t n, uint32_t s) {
 #include "files_share.h"   // v13: browser page to upload songs to the SD card (Settings > Files)
 
 // ================= UI (edit / extend this part to build your own app) =================
-// Pages (swipe left/right): 0 Recorder, 1 Yofu face (start: consent/listen/micoff; swipe up/down: 12:15, Kawaii, Wisp, Berry, Night), 2 Clock, 3 Music, 4 Settings
-// v14: Music is a face (was Settings > Music); the Clock page lost its Check update button (Settings > About has it, like Thomas's puck)
-static lv_obj_t *tv, *dots[5], *lbl_clock, *lbl_date, *lbl_wifi, *lbl_ver;
-#define NPAGES 5
-#define PG_REC 0
-#define PG_FACE 1
-#define PG_CLOCK 2
-#define PG_MUSIC 3
-#define PG_SETTINGS 4
+// Pages, swipe-left order (v15): 0 Home Kawaii, 1 Time (12:15), 2 Can I listen?, 3 Notes, 4 Mood, 5 Recorder, 6 Music, 7 Settings.
+// On Home, swipe up/down cycles Kawaii, Wisp, Berry, Night; tap changes the expression. Check update is only in Settings > About (v14).
+// v15 has no separate Clock page (Lili's page list); the RTC sync still runs in clock_tick() and the battery level is in Settings > Battery.
+static lv_obj_t *tv, *dots[8];
+#define NPAGES 8
+#define PG_HOME 0
+#define PG_TIME 1
+#define PG_LISTEN 2
+#define PG_NOTES 3
+#define PG_MOOD 4
+#define PG_REC 5
+#define PG_MUSIC 6
+#define PG_SETTINGS 7
 static bool ui_settled = true;   // v4: tileview at rest (not mid-swipe); slow SD/I2C work waits for this
 static bool lock_rec = false;   // no page swipes while recording / saving
 static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLLABLE); else lv_obj_add_flag(tv, LV_OBJ_FLAG_SCROLLABLE); }
@@ -195,6 +199,8 @@ static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLL
 #include "settings_ui.h"
 #include "music_ui.h"   // v14: Music face (soft pink)
 #include "yofu_ui.h"
+#include "notes_ui.h"
+#include "mood_ui.h"
 #include "screen_btn.h"
 #include "power_save.h"   // v13: screen dim/off timeout, Power saver (CPU 160/80 MHz, Wi-Fi modem sleep), codec power-down
 
@@ -216,7 +222,7 @@ static void btn_home() {
   if (ru == RU_ERROR) ru_set(RU_READY);
   if (!lock_rec) {
     yofu_home();
-    lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);   // a running recording keeps its page
+    lv_obj_set_tile_id(tv, PG_HOME, 0, LV_ANIM_OFF);   // a running recording keeps its page
   }
 }
 
@@ -234,7 +240,7 @@ static void ui_toast(const char *t, uint32_t col) {
   lv_timer_t *tm = lv_timer_create([](lv_timer_t *t) { if (toast_o) { lv_obj_del(toast_o); toast_o = NULL; } lv_timer_del(t); }, 1800, NULL);
   (void)tm;
 }
-// v13 (Thomas v48): BOOT double press = what the face's "Yes" / "No" do (start listening / stop), from any screen. Screen off: the screen comes
+// v13 (Thomas v48): BOOT double press = what the Can I listen? page's "Yes" / "No" do (start listening / stop), from any screen. Screen off: the screen comes
 // on for ~2.5 s to show the result (screen_btn.h turns it off again); the recording keeps running with the screen off.
 static void btn_double() {
   bool was_off = sb_off;
@@ -249,29 +255,13 @@ static void btn_double() {
     mu_close_overlay();                            // v14: Music panel (it sits above the pages)
     if (rd || sub) btn_home();                     // close a recording detail / Settings screen first (same as a long press)
     if (ru != RU_READY) ru_set(RU_READY);          // from Saved / error: like the Retry button
-    lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);
+    lv_obj_set_tile_id(tv, PG_LISTEN, 0, LV_ANIM_OFF);   // v15: the Can I listen? page
     yf_start_listen();
     if (rec.state == REC_RECORDING) ui_toast(LV_SYMBOL_AUDIO "  Recording started", C_HOT);
-    else { yf_show(YF_CONSENT); snprintf(m, sizeof m, "Can't record: %s", rec.msg[0] ? rec.msg : "unknown error"); ui_toast(m, C_TEXT); }   // the Recorder page shows the details
+    else { yf_show_listen(YF_CONSENT); snprintf(m, sizeof m, "Can't record: %s", rec.msg[0] ? rec.msg : "unknown error"); ui_toast(m, C_TEXT); }   // the Recorder page shows the details
   }
   lv_refr_now(NULL);
   if (was_off) sb_reoff_at = millis() + 2500;
-}
-
-#define CLOCK_VER_Y 70
-static void build_clock(lv_obj_t *t) {   // Li Li's clock page: big soft clock, bunny ears, hearts and a bow
-  theme_bunny_ears(t, 22);
-  lbl_clock = ui_label(t, T_FONT_XXL, C_TEXT, 0, "--:--");
-  lv_obj_align(lbl_clock, LV_ALIGN_CENTER, 0, -48);
-  lbl_date = ui_label(t, T_FONT_M, C_GREY, 0, "");
-  lv_obj_align(lbl_date, LV_ALIGN_CENTER, 0, -6);
-  theme_heart(t, -100, 168, true); theme_heart(t, 100, 168, true);   // flank the date
-  lbl_wifi = ui_label(t, T_FONT_M, C_TEXT, 220, "Wi-Fi: ...");
-  lv_label_set_long_mode(lbl_wifi, LV_LABEL_LONG_DOT);
-  lv_obj_align(lbl_wifi, LV_ALIGN_CENTER, 0, 26);
-  theme_flower(t, LV_ALIGN_CENTER, -98, 96, true); theme_flower(t, LV_ALIGN_CENTER, 98, 96, true);
-  lbl_ver = ui_label(t, T_FONT_S, C_GREY, 0, "v" FW_STR);   // v12: version + battery indicator
-  lv_obj_align(lbl_ver, LV_ALIGN_CENTER, 0, CLOCK_VER_Y);
 }
 
 static void build_ui() {
@@ -289,44 +279,37 @@ static void build_ui() {
   lv_obj_t *t0 = lv_tileview_add_tile(tv, 0, 0, LV_DIR_RIGHT);
   lv_obj_t *t1 = lv_tileview_add_tile(tv, 1, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
   lv_obj_t *t2 = lv_tileview_add_tile(tv, 2, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
-  lv_obj_t *t3 = lv_tileview_add_tile(tv, PG_MUSIC, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
-  lv_obj_t *t4 = lv_tileview_add_tile(tv, PG_SETTINGS, 0, LV_DIR_LEFT);
+  lv_obj_t *t3 = lv_tileview_add_tile(tv, 3, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
+  lv_obj_t *t4 = lv_tileview_add_tile(tv, 4, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
+  lv_obj_t *t5 = lv_tileview_add_tile(tv, 5, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
+  lv_obj_t *t6 = lv_tileview_add_tile(tv, PG_MUSIC, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
+  lv_obj_t *t7 = lv_tileview_add_tile(tv, PG_SETTINGS, 0, LV_DIR_LEFT);
 
   for (int i = 0; i < NPAGES; i++) {   // page dots (created first: sub-screens hide them)
     dots[i] = lv_obj_create(lv_layer_top()); lv_obj_remove_style_all(dots[i]);
     lv_obj_set_size(dots[i], 6, 6); lv_obj_set_style_radius(dots[i], LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(dots[i], LV_OPA_COVER, 0);
     lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_align(dots[i], LV_ALIGN_TOP_MID, -28 + i * 14, 332);   // 5 dots centred
-    lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);   // start page is the face: hide chrome
+    lv_obj_align(dots[i], LV_ALIGN_TOP_MID, -49 + i * 14   /* 8 dots centred */, 332);
+    lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);   // art pages hide chrome
   }
   theme_ring();         // dotted pink border ring (theme.h)
   theme_set_ring(false);
-  ru_build(t0);         // recorder + recent recordings (recorder_ui.h)
-  yofu_build(t1);
-  build_clock(t2);
-  mu_build(t3);         // Music face (music_ui.h)
-  settings_build(t4);   // Sound, Microphone, Display, Date & time, Storage, Files, Wi-Fi, Battery, About (settings_ui.h)
-  lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);
+  yofu_build_home(t0);     // Kawaii start; swipe up/down: Wisp, Berry, Night
+  yofu_build_time(t1);     // 12:15 demo clock
+  yofu_build_listen(t2);   // Can I listen? / listening / mic off
+  notes_build(t3);         // scripted Wisp quick-note demo
+  mood_build(t4);          // mood tracker: rate, feeling, saved + 7-day dots
+  ru_build(t5);            // recorder + recent recordings (recorder_ui.h)
+  mu_build(t6);            // Music page (music_ui.h)
+  settings_build(t7);      // Sound, Microphone, Display, Date & time, Storage, Files, Wi-Fi, Battery, About (settings_ui.h)
+  lv_obj_set_tile_id(tv, PG_HOME, 0, LV_ANIM_OFF);
 }
 
-static void clock_tick() {   // 1 Hz
+static void clock_tick() {   // 1 Hz: keep the RTC in sync when SNTP has a fix
   ensure_tz();
   time_t t = time(nullptr);
   if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED && t > (time_t)EPOCH_2026) rtc_write_epoch(t);
-  if (t > (time_t)EPOCH_2026) {
-    struct tm tm; localtime_r(&t, &tm); char b[40];
-    strftime(b, sizeof b, "%H:%M", &tm); ui_set_text(lbl_clock, b);
-    strftime(b, sizeof b, "%a, %d %b %Y", &tm); ui_set_text(lbl_date, b);
-  }
-  char w[64];
-  if (WiFi.status() == WL_CONNECTED) snprintf(w, sizeof w, "Wi-Fi: %s", WiFi.SSID().c_str());
-  else snprintf(w, sizeof w, "Wi-Fi: not connected");
-  ui_set_text(lbl_wifi, w);   // v4: no redraw when unchanged
-  { char bb[32], vv[48]; bat_icon_text(bb, sizeof bb);   // v12: "v12   78%" (symbol + level)
-    if (bb[0]) snprintf(vv, sizeof vv, "v" FW_STR "   %s", bb); else snprintf(vv, sizeof vv, "v" FW_STR);
-    static char shown_v[48];
-    if (strcmp(shown_v, vv)) { strcpy(shown_v, vv); lv_label_set_text(lbl_ver, vv); lv_obj_align(lbl_ver, LV_ALIGN_CENTER, 0, CLOCK_VER_Y); } }
 }
 
 void setup() {
@@ -366,6 +349,8 @@ void loop() {
     last_fast = now; ru_tick(now); sub_tick();
     int yp = (sx + 180) / 360; if (yp < 0) yp = 0; if (yp > NPAGES - 1) yp = NPAGES - 1;
     yofu_tick(now, yp);
+    notes_tick(now, yp);
+    mood_tick(now, yp);
   }   // ~30 Hz
   if (now - last_ui >= 100) {
     last_ui = now;
@@ -373,10 +358,10 @@ void loop() {
     static int dots_page = -1;   // v4: restyle dots only when the page changes
     if (page != dots_page) {
       dots_page = page;
-      bool on_face = (page == PG_FACE);
-      theme_set_ring(!on_face);
+      bool art = (page == PG_HOME || page == PG_TIME || page == PG_LISTEN || page == PG_NOTES || page == PG_MOOD);
+      theme_set_ring(!art);
       for (int i = 0; i < NPAGES; i++) {
-        if (on_face) lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
+        if (art) lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
         else {
           lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
           lv_obj_set_style_bg_color(dots[i], lv_color_hex(i == page ? C_HOT : C_LINE), 0);
