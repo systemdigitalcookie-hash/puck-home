@@ -7,3 +7,6 @@ bin/
 secrets.h
 .env
 mock/
+# local-only character art (never published)
+puck_home/local_chars.h
+tools/local_*

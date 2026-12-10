@@ -51,3 +51,7 @@ String Touch_GestureName(void);
 uint8_t Touch_Read_Data(void);
 void example_touchpad_read(void);
 void IRAM_ATTR Touch_CST816_ISR(void);
+
+// Latched CST816 gesture (survives the LVGL read that clears touch_data).
+GESTURE Touch_TakeGesture(void);
+void Touch_PeekLastPoint(uint16_t *x, uint16_t *y);

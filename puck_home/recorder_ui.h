@@ -18,6 +18,7 @@ static bool list_dirty = true;
 static uint32_t list_t = 0;
 static bool ru_sd_fb = false;   // v4: last save fell back from SD to internal flash   // v4: when the recordings list was last rebuilt
 static int list_seen_count = -1;
+static bool ru_own_rec = false;   // true only when this recording was started from the Recorder page
 
 static void fmt_mmss(char *o, size_t n, uint32_t s) {
   if (s >= 3600) snprintf(o, n, "%lu:%02lu:%02lu", (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
@@ -46,7 +47,9 @@ static void ru_set(int s) {
     lv_label_set_text(r_pause_lbl, rec_on ? LV_SYMBOL_PAUSE "  Pause" : LV_SYMBOL_PLAY "  Resume");
     lv_obj_set_style_opa(r_timer, LV_OPA_COVER, 0);
     if (rec_on) lv_obj_clear_flag(r_bar, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(r_bar, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_tile_id(tv, 0, 0, LV_ANIM_OFF);
+    // Stay on Recorder only for a recording started here. Do not yank the
+    // tileview when rec_start() came from Can I listen? (tile 0 is now Home).
+    if (ru_own_rec) lv_obj_set_tile_id(tv, PG_REC, 0, LV_ANIM_OFF);
   }
   if (s == RU_SAVING) lv_obj_add_flag(r_stage, LV_OBJ_FLAG_HIDDEN);
   if (s == RU_SAVED) {
@@ -57,6 +60,7 @@ static void ru_set(int s) {
     lv_label_set_text(r_saved_lbl, b);
   }
   if (s == RU_ERROR) lv_label_set_text(r_err_lbl, ru_err);
+  if (s == RU_READY || s == RU_SAVED || s == RU_ERROR) ru_own_rec = false;
   if (s == RU_READY) list_dirty = true;
   lock_rec = (s == RU_REC || s == RU_PAUSED || s == RU_SAVING);
   nav_apply();
@@ -66,7 +70,7 @@ static void ru_error(const char *m) { snprintf(ru_err, sizeof ru_err, "%s", m &&
 static void ru_start() {
   if (rec_playing) rec_play_stop();
   rec_start();
-  if (rec.state == REC_RECORDING) ru_set(RU_REC);
+  if (rec.state == REC_RECORDING) { ru_own_rec = true; ru_set(RU_REC); }
   else ru_error(rec.msg[0] ? rec.msg : "Could not start recording");
 }
 static void ru_rec_cb(lv_event_t *e) { if (ru_debounce() && ru == RU_READY) ru_start(); }

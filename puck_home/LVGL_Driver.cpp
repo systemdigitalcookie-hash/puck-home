@@ -34,22 +34,43 @@ static inline int edge_out(int v) {
   return 180 + (d < 0 ? -a : a);
 }
 volatile uint32_t g_touch_block_until = 0;   // v13 (Thomas v44): the tap that woke the screen must not also press a button
-/*Read the touchpad*/
+/*Read the touchpad.
+  v15: CST816 often returns points=0 for a sample or two mid-swipe, and on a
+  hardware swipe it may only report a GestureID with no coordinates on lift.
+  Stay pressed through a couple of empty reads and keep the last valid point
+  so LVGL gestures and our own swipe math still see the movement.
+  The v13 wake-tap block and the v14 edge_out() stretch are kept.
+*/
 void Lvgl_Touchpad_Read( lv_indev_drv_t * indev_drv, lv_indev_data_t * data )
 {
+  (void)indev_drv;
+  static uint8_t rel_miss = 2;
+  static bool held = false;
+  static lv_coord_t lx = 0, ly = 0;
   if ((int32_t)(g_touch_block_until - millis()) > 0) {
+    held = false; rel_miss = 2;
+    data->point.x = lx; data->point.y = ly;
     data->state = LV_INDEV_STATE_REL; touch_data.points = 0; touch_data.gesture = NONE; return;
   }
   Touch_Read_Data();
   if (touch_data.points != 0x00) {
-    data->point.x = edge_out(touch_data.x);
-    data->point.y = edge_out(touch_data.y);
+    lx = (lv_coord_t)edge_out(touch_data.x);
+    ly = (lv_coord_t)edge_out(touch_data.y);
+    data->point.x = lx;
+    data->point.y = ly;
     data->state = LV_INDEV_STATE_PR;
-    // printf("LVGL : X=%u Y=%u points=%d\r\n",  touch_data.x , touch_data.y,touch_data.points);
+    rel_miss = 0;
+    held = true;
+  } else if (held && rel_miss < 2) {
+    rel_miss++;
+    data->point.x = lx;
+    data->point.y = ly;
+    data->state = LV_INDEV_STATE_PR;
   } else {
+    held = false;
+    data->point.x = lx;
+    data->point.y = ly;
     data->state = LV_INDEV_STATE_REL;
-  }
-  if (touch_data.gesture != NONE ) {    
   }
   touch_data.x = 0;
   touch_data.y = 0;
@@ -85,6 +106,8 @@ void Lvgl_Init(void)
   lv_indev_drv_init( &indev_drv );
   indev_drv.type = LV_INDEV_TYPE_POINTER;
   indev_drv.read_cb = Lvgl_Touchpad_Read;
+  indev_drv.gesture_limit = 40;
+  indev_drv.gesture_min_velocity = 10;
   lv_indev_drv_register( &indev_drv );
 
   /* Create simple label */
