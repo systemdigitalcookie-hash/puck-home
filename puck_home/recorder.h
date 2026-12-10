@@ -14,7 +14,7 @@ struct RecInfo {
   char last[24];               // last saved file name
   char msg[72];                // short status/error message
   char mic[64];                // mic diagnostics (init + self-test result)
-  char sd[32];                 // SD diagnostics
+  char sd[520];                // SD diagnostics (v13: the full reason a mount or write test failed, shown in Settings > Storage)
   char i2c[72];                // I2C scan result (7-bit hex addresses)
 };
 
@@ -53,5 +53,8 @@ extern volatile int talk_level;                             // 0..100 live level
 // ---- settings shared with the UI ----
 extern volatile int g_spk_volume;   // 0..100, applied at next playback start
 extern volatile int g_mic_gain;     // total mic gain dB 0..60 (PGA <=33 dB + ES7210 digital), applied at next mic open
+bool rec_sd_remount(char *o, size_t n);   // v13 Settings > Storage "Remount SD": unmount, mount + write test again, re-point the recorder; never formats
+extern volatile int rec_cpu_pin;          // v13: > 0 while the SD card is mounting: power_save.h keeps the CPU at 240 MHz and leaves the clock alone
+const char *rec_sd_mode();                // v13: "4-bit 20 MHz" etc. of the current mount
 uint64_t rec_free_bytes();
 uint64_t rec_total_bytes();

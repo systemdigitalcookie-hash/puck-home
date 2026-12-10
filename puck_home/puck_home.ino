@@ -127,12 +127,19 @@ static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLL
 #include "settings_ui.h"
 #include "yofu_ui.h"
 #include "screen_btn.h"
+#include "power_save.h"   // v13: screen dim/off timeout, Power saver (CPU 160/80 MHz, Wi-Fi modem sleep), codec power-down
 
 // v6 screen button (BOOT): short press = screen off/on, long press = close whatever is open and go to the face page
 static void btn_before_off() {}
 // v12 deep sleep hooks (power.h): a recording is stopped and saved by pw_sleep_now(); nothing else needs closing
 static void pw_before_sleep() {}
-static bool pw_busy() { return false; }
+// v13: busy = the Wi-Fi setup hotspot is open (WiFiManager portal, status text "WiFi: join AP ..."): no CPU drop, no Wi-Fi modem sleep, no auto sleep under a phone
+static bool pw_busy() { return !strncmp(status_txt, "WiFi: join AP", 13); }
+const char *rec_power_note() {   // v13: for the SD diagnostics (a card write can fail when the supply sags)
+  static char b[40];
+  if (!g_bat.ok || !g_bat.present) snprintf(b, sizeof b, "power: USB, no battery"); else snprintf(b, sizeof b, "power: %.2fV %+dmA %s", g_bat.mv / 1000.f, g_bat.ma, g_bat.charging ? "chg" : g_bat.usb ? "usb" : "batt");
+  return b;
+}
 static void btn_home() {
   if (rd) rd_close();                                // recording detail (stops playback)
   sub_close();                                       // Settings sub-screen, Wi-Fi picker/keyboard, mic test
@@ -141,6 +148,43 @@ static void btn_home() {
     yofu_home();
     lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);   // a running recording keeps its page
   }
+}
+
+// v13: small message on the top layer, gone after ~1.8 s (not clickable, so it never blocks a tap). Soft pink pill like the rest of the UI.
+static lv_obj_t *toast_o = NULL;
+static void ui_toast(const char *t, uint32_t col) {
+  if (toast_o) { lv_obj_del(toast_o); toast_o = NULL; }
+  toast_o = lv_label_create(lv_layer_top());
+  lv_obj_set_style_text_font(toast_o, &lv_font_montserrat_16, 0); lv_obj_set_style_text_color(toast_o, lv_color_hex(C_CARD), 0);
+  lv_obj_set_style_bg_color(toast_o, lv_color_hex(col), 0); lv_obj_set_style_bg_opa(toast_o, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(toast_o, T_RADIUS, 0); lv_obj_set_style_pad_hor(toast_o, 16, 0); lv_obj_set_style_pad_ver(toast_o, 8, 0);
+  lv_obj_set_style_max_width(toast_o, 240, 0); lv_label_set_long_mode(toast_o, LV_LABEL_LONG_WRAP); lv_obj_set_style_text_align(toast_o, LV_TEXT_ALIGN_CENTER, 0);
+  lv_label_set_text(toast_o, t); lv_obj_clear_flag(toast_o, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_align(toast_o, LV_ALIGN_CENTER, 0, 96);   // inside the round panel's safe circle
+  lv_timer_t *tm = lv_timer_create([](lv_timer_t *t) { if (toast_o) { lv_obj_del(toast_o); toast_o = NULL; } lv_timer_del(t); }, 1800, NULL);
+  (void)tm;
+}
+// v13 (Thomas v48): BOOT double press = what the face's "Yes" / "No" do (start listening / stop), from any screen. Screen off: the screen comes
+// on for ~2.5 s to show the result (screen_btn.h turns it off again); the recording keeps running with the screen off.
+static void btn_double() {
+  bool was_off = sb_off;
+  if (was_off) sb_screen(true);
+  char m[96];
+  if (rec.state == REC_RECORDING || rec.state == REC_PAUSED) {
+    ru_saved_secs = rec.secs; yf_stop_listen();
+    ui_toast(LV_SYMBOL_STOP "  Recording stopped", C_TEXT);
+  } else if (rec.state == REC_FINALIZING || ru == RU_SAVING) {
+    ui_toast("Still saving the last recording", C_TEXT);
+  } else {
+    if (rd || sub) btn_home();                     // close a recording detail / Settings screen first (same as a long press)
+    if (ru != RU_READY) ru_set(RU_READY);          // from Saved / error: like the Retry button
+    lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);
+    yf_start_listen();
+    if (rec.state == REC_RECORDING) ui_toast(LV_SYMBOL_AUDIO "  Recording started", C_HOT);
+    else { yf_show(YF_CONSENT); snprintf(m, sizeof m, "Can't record: %s", rec.msg[0] ? rec.msg : "unknown error"); ui_toast(m, C_TEXT); }   // the Recorder page shows the details
+  }
+  lv_refr_now(NULL);
+  if (was_off) sb_reoff_at = millis() + 2500;
 }
 
 static void build_clock(lv_obj_t *t) {   // Li Li's clock page: big soft clock, bunny ears, hearts and a bow
@@ -231,6 +275,7 @@ void setup() {
   rec_init();
   sb_init();
   pw_load();
+  ps_load();         // v13: screen timeout + Power saver
   bat_gauge_init(); bat_poll(); delay(30); bat_poll();   // v12: set the gauge to 500 mAh once if needed, first readings
   xTaskCreate(net_task, "net", 12288, NULL, 1, NULL);
 }
@@ -243,6 +288,7 @@ void loop() {
   uint32_t now = millis();
   int sx = lv_obj_get_scroll_x(tv);
   bool settled = sx % 360 == 0;
+  ps_tick();   // v13: dim / auto-off, CPU frequency, Wi-Fi modem sleep, codec power-down
   pw_tick(sb_off, sb_off_t, settled, sub_kind == SET_BATTERY);   // v12: battery poll, sleep request, auto sleep, low battery
   ui_settled = settled;
   static bool want_slow = false;
@@ -283,5 +329,5 @@ void loop() {
     sub_refresh();
   }
   if (!sb_off) Lvgl_Loop();   // v6: screen off -> no LVGL redraw and no touch reads
-  vTaskDelay(pdMS_TO_TICKS(sb_off ? 10 : 5));
+  vTaskDelay(pdMS_TO_TICKS(sb_off ? 20 : (ps_quiet_now ? 10 : 5)));   // v13 (Thomas v55): screen off 20 ms (BOOT debounce is 30), untouched + idle 10 ms
 }

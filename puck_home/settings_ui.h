@@ -4,16 +4,18 @@
 #include <Preferences.h>
 #include "wifi_ui.h"
 
-static int g_bright = 70;
+static int g_bright = 70;   // v13: slider position 1..100 on the perceptual curve (Display_ST77916.cpp); was a linear duty % 10..100 until v12
 
 static void settings_load() {   // call before rec_init() so the mic gain applies from boot
   Preferences p;
   if (p.begin("puck", true)) {
-    g_spk_volume = p.getInt("vol2", 90); g_mic_gain = p.getInt("gain_db", 42); g_bright = p.getInt("bright", 70);
+    g_spk_volume = p.getInt("vol2", 90); g_mic_gain = p.getInt("gain_db", 42); if (p.isKey("bright2")) g_bright = p.getInt("bright2", 70);
+    else if (p.isKey("bright")) g_bright = Backlight_Pos_For_Duty((uint32_t)p.getInt("bright", 70) * 10);   // v13 migration: same duty as before = same look; only the slider reads differently
+    else g_bright = Backlight_Pos_For_Duty(700);
     p.end();
   }
-  g_spk_volume = constrain((int)g_spk_volume, 0, 100); g_mic_gain = constrain((int)g_mic_gain, 0, 60); g_bright = constrain(g_bright, 10, 100);
-  Set_Backlight(g_bright);
+  g_spk_volume = constrain((int)g_spk_volume, 0, 100); g_mic_gain = constrain((int)g_mic_gain, 0, 60); g_bright = constrain(g_bright, 1, 100);
+  Set_Backlight_Pos(g_bright);
 }
 static void settings_save_int(const char *k, int v) { Preferences p; if (p.begin("puck", false)) { p.putInt(k, v); p.end(); } }
 
@@ -25,6 +27,7 @@ static lv_obj_t *set_sum[SET_N];
 static lv_obj_t *sub = NULL;          // open sub-screen (NULL when closed)
 static int sub_kind = -1;
 static lv_obj_t *sub_val[6], *sub_lbl, *sub_slider, *sub_bar, *sub_hint;
+static lv_obj_t *st_msg = NULL;       // v13: Storage: SD card message (scrolls when it is long)
 static lv_obj_t *ota_lbl = NULL;      // About: OTA status line (NULL when About is closed)
 static void sub_open(int kind);
 
@@ -91,7 +94,7 @@ static void sub_close() {
   if (mt_state == 2 || talk_playing) talk_play_stop();
   mt_state = 0;
   if (sub_kind == SET_WIFI) wf_close();
-  lv_obj_del_async(sub); sub = NULL; sub_kind = -1; ota_lbl = NULL; sub_slider = sub_bar = sub_hint = sub_lbl = NULL;
+  lv_obj_del_async(sub); sub = NULL; sub_kind = -1; ota_lbl = NULL; st_msg = NULL; sub_slider = sub_bar = sub_hint = sub_lbl = NULL;
   for (int i = 0; i < NPAGES; i++) lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
 }
 static void sub_back_cb(lv_event_t *e) { sub_close(); }
@@ -121,7 +124,7 @@ static lv_obj_t *mk_slider(int y, int lo, int hi, int v) {
   lv_obj_set_style_border_color(s, lv_color_hex(C_HOT), LV_PART_KNOB); lv_obj_set_style_border_width(s, 3, LV_PART_KNOB);
   lv_obj_set_style_shadow_width(s, 0, LV_PART_KNOB); lv_obj_set_style_pad_all(s, 8, LV_PART_KNOB);
   lv_obj_set_style_outline_width(s, 0, LV_STATE_FOCUSED); lv_obj_set_style_outline_width(s, 0, LV_STATE_FOCUS_KEY);
-  lv_obj_set_ext_click_area(s, 16);
+  lv_obj_set_ext_click_area(s, 18);   // v13: 44 px hit height (was 40)
   return s;
 }
 
@@ -139,9 +142,9 @@ static void gain_cb(lv_event_t *e) {
 }
 static void bright_cb(lv_event_t *e) {
   lv_obj_t *s = lv_event_get_target(e);
-  g_bright = lv_slider_get_value(s); Set_Backlight(g_bright);
+  g_bright = lv_slider_get_value(s); Set_Backlight_Pos(g_bright);
   char b[24]; snprintf(b, sizeof b, "%d%%", g_bright); lv_label_set_text(sub_lbl, b);
-  if (lv_event_get_code(e) == LV_EVENT_RELEASED) settings_save_int("bright", g_bright);
+  if (lv_event_get_code(e) == LV_EVENT_RELEASED) settings_save_int("bright2", g_bright);
 }
 static bool audio_free() {
   bool f = rec.state == REC_IDLE && !rec_playing && !talk_playing;
@@ -167,6 +170,22 @@ static void mic_test_cb(lv_event_t *e) {
   if (!talk_cap_start(mt_buf, MT_SAMPLES)) { lv_label_set_text(sub_hint, "Mic start failed"); return; }
   mt_state = 1; mt_t0 = millis(); lv_label_set_text(sub_hint, "Speak now (3 s)...");
 }
+// v13 (power_save.h is included after this file): Display page buttons for the screen timeout and the Power saver
+static void ps_now_text(char *o, size_t n); static void ps_cycle_screen(); static void ps_toggle_saver(); static const char *ps_screen_text(); static const char *ps_saver_text();
+static void ps_scr_cb(lv_event_t *e) { ps_cycle_screen(); lv_label_set_text((lv_obj_t *)lv_event_get_user_data(e), ps_screen_text()); }
+static void ps_saver_cb(lv_event_t *e) { ps_toggle_saver(); lv_label_set_text((lv_obj_t *)lv_event_get_user_data(e), ps_saver_text()); }
+// v13: Settings > Storage "Remount SD" (card swapped or re-inserted): result goes to the message box under the rows
+static int sd_remount_n = 0;
+static void sd_remount_cb(lv_event_t *e) {
+  lv_obj_t *l = (lv_obj_t *)lv_event_get_user_data(e); char m[520];
+  ui_set_text(l, "Mounting..."); if (st_msg) ui_set_text(st_msg, "Mounting the card, a few seconds..."); lv_refr_now(NULL);
+  bool ok = rec_sd_remount(m, sizeof m);
+  sd_remount_n++;
+  char r[560]; snprintf(r, sizeof r, "[try %d] %s", sd_remount_n, m[0] ? m : "no result");
+  if (st_msg) { ui_set_text(st_msg, r); lv_obj_set_style_text_color(st_msg, lv_color_hex(ok ? C_TEXT : C_RED), 0); }
+  ui_set_text(l, ok ? "SD mounted" : "Remount SD");
+  lv_refr_now(NULL);
+}
 static void pw_sleep_cb(lv_event_t *e) { pw_request_sleep("Settings > Battery"); }   // handled in loop() by pw_tick()
 static void pw_auto_cb(lv_event_t *e) { pw_cycle_auto(); lv_label_set_text((lv_obj_t *)lv_event_get_user_data(e), pw_auto_text()); }
 static void sub_refresh() {   // 1 Hz live values
@@ -174,10 +193,15 @@ static void sub_refresh() {   // 1 Hz live values
   char b[64];
   if (sub_kind == SET_STORAGE) {
     char f[16], t[16]; fmt_gb(f, sizeof f, rec_free_bytes()); fmt_gb(t, sizeof t, rec_total_bytes());
-    ui_set_text(sub_val[0], rec.sd[0] ? rec.sd : (!strcmp(rec.storage, "SD") ? "SD card" : "Internal flash"));
+    ui_set_text(sub_val[0], !strcmp(rec.storage, "SD") ? "SD card" : !strncmp(rec.sd, "No SD", 5) ? "No SD - internal" : !strncmp(rec.sd, "SD err", 6) ? "SD error - internal" : "Internal flash");
     snprintf(b, sizeof b, "%s of %s", f, t); ui_set_text(sub_val[1], b);
     fmt_dur(f, sizeof f, rec.free_secs); ui_set_text(sub_val[2], f);
     snprintf(b, sizeof b, "%d", rec.count); ui_set_text(sub_val[3], b);
+    if (st_msg) {   // v13: why the SD card was (not) used: mode on success, the exact reason otherwise
+      char d[560], *msg = rec.sd[0] ? rec.sd : (char *)"Card not checked yet";
+      if (sd_remount_n) { snprintf(d, sizeof d, "[try %d] %s", sd_remount_n, msg); msg = d; }
+      ui_set_text(st_msg, msg); lv_obj_set_style_text_color(st_msg, lv_color_hex(!strncmp(rec.sd, "SD OK", 5) ? C_TEXT : C_RED), 0);
+    }
   } else if (sub_kind == SET_WIFI) {
     wf_status();
   } else if (sub_kind == SET_BATTERY) {
@@ -187,6 +211,10 @@ static void sub_refresh() {   // 1 Hz live values
       snprintf(b, sizeof b, "%+d mA", g_bat.ma); ui_set_text(sub_val[2], b);
     } else { ui_set_text(sub_val[0], g_bat.ok ? "None" : "--"); ui_set_text(sub_val[1], g_bat.ok ? "-" : "--"); ui_set_text(sub_val[2], "-"); }
     bat_state_text(b, sizeof b); ui_set_text(sub_val[3], b);
+    if (sub_hint) {   // v13 (Thomas v55): what is running right now, above the gauge note (the note is only shown when it is not the normal "500 mAh OK")
+      char h[112], nw[72]; ps_now_text(nw, sizeof nw); bool prof_ok = !strcmp(g_bat_prof, "gauge: 500 mAh OK");
+      snprintf(h, sizeof h, "%s%s%s", nw, prof_ok ? "" : "\n", prof_ok ? "" : g_bat_prof); ui_set_text(sub_hint, h);
+    }
   }
 }
 
@@ -251,11 +279,23 @@ static void sub_open(int kind) {
       ui_label(sub, &lv_font_montserrat_14, C_GREY, 0, "Brightness"); lv_obj_align(lv_obj_get_child(sub, -1), LV_ALIGN_TOP_MID, -60, 92);
       snprintf(b, sizeof b, "%d%%", g_bright);
       sub_lbl = ui_label(sub, &lv_font_montserrat_14, C_TEXT, 0, b); lv_obj_align(sub_lbl, LV_ALIGN_TOP_MID, 80, 92);
-      sub_slider = mk_slider(128, 10, 100, g_bright);
+      sub_slider = mk_slider(128, 1, 100, g_bright);
       lv_obj_add_event_cb(sub_slider, bright_cb, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_add_event_cb(sub_slider, bright_cb, LV_EVENT_RELEASED, NULL);
+      // v13: screen timeout + Power saver (buttons 170x36 + 6 px ext. click area = 182x48 hit, well inside the 150 px safe circle), BOOT help
+      { lv_obj_t *l = NULL; lv_obj_t *t = ui_btn(sub, 170, 36, ps_screen_text(), &l); lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 156); lv_obj_set_ext_click_area(t, 6); lv_obj_add_event_cb(t, ps_scr_cb, LV_EVENT_CLICKED, l); }
+      { lv_obj_t *l = NULL; lv_obj_t *t = ui_btn(sub, 170, 36, ps_saver_text(), &l); lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 204); lv_obj_set_ext_click_area(t, 6); lv_obj_add_event_cb(t, ps_saver_cb, LV_EVENT_CLICKED, l); }
+      { lv_obj_t *h = ui_label(sub, &lv_font_montserrat_12, C_GREY, 220, "BOOT button: press = screen on/off, double press = record/stop, hold = home, hold 3 s = sleep"); lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 252); }
       break;
     case SET_STORAGE:
       kv_row(0, "Using"); kv_row(1, "Free"); kv_row(2, "Rec. time"); kv_row(3, "Recordings");
+      {  // v13: SD card message in a scroll area (long error texts scroll) and a Remount button below it. Button 108x40 + 4 px ext. = 116x48 hit, corners 144 px from the centre.
+        lv_obj_t *sc = lv_obj_create(sub); lv_obj_remove_style_all(sc);
+        lv_obj_set_size(sc, 236, 52); lv_obj_set_pos(sc, 62, 210);
+        lv_obj_set_scroll_dir(sc, LV_DIR_VER); lv_obj_set_scrollbar_mode(sc, LV_SCROLLBAR_MODE_AUTO);
+        st_msg = ui_label(sc, &lv_font_montserrat_12, C_TEXT, 228, ""); lv_obj_set_style_text_align(st_msg, LV_TEXT_ALIGN_LEFT, 0); lv_obj_set_pos(st_msg, 4, 2);
+        lv_obj_t *l = NULL; lv_obj_t *t = ui_btn(sub, 108, 40, "Remount SD", &l); lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 268); lv_obj_set_ext_click_area(t, 4);
+        lv_obj_add_event_cb(t, sd_remount_cb, LV_EVENT_CLICKED, l);
+      }
       break;
     case SET_WIFI:
       wf_build(sub);

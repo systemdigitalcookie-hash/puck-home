@@ -19,6 +19,8 @@ enum { WN_IDLE = 0, WN_BUSY, WN_DONE, WN_FAIL };
 static volatile int wn_scan_state = WN_IDLE, wn_conn_state = WN_IDLE;
 static volatile uint32_t wn_scan_gen = 0;          // bumps every finished scan
 static volatile bool wn_req_scan = false, wn_req_conn = false, wn_req_auto = false;
+static volatile bool wn_hold = false;   // v13: screen off and idle -> skip the offline reconnect retries (set by power_save.h)
+static volatile bool wn_kick = false;   // v13: retry the saved networks right now (the puck just woke from its 80 MHz idle state while offline)
 static char wn_req_ssid[33], wn_req_pass[65];
 static char wn_req_forget[33];
 static volatile bool wn_req_forget_on = false;
@@ -185,8 +187,12 @@ static bool wn_service() {
     }
   }
   if (wn_req_auto) { wn_req_auto = false; online_now = wn_auto_connect(); }
-  // offline with saved networks: retry every 2 minutes
-  if (WiFi.status() != WL_CONNECTED && wn_nsaved && millis() - last_retry > 120000) { last_retry = millis(); online_now = wn_auto_connect(); }
+  // offline with saved networks: retry with a back-off while nothing is reachable (60 s, 2, 4, then every 5 min; Thomas v55):
+  // each try is a scan + connect attempts with the radio at full power
+  static uint8_t miss = 0;
+  if (WiFi.status() == WL_CONNECTED) miss = 0;
+  uint32_t gap = miss >= 3 ? 300000UL : 60000UL << miss;
+  if (WiFi.status() != WL_CONNECTED && wn_nsaved && !wn_hold && (wn_kick || millis() - last_retry > gap)) { wn_kick = false; last_retry = millis(); online_now = wn_auto_connect(); if (!online_now && miss < 3) miss++; }
   if (online_now) wn_time_once();
   return online_now;
 }

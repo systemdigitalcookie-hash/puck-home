@@ -23,9 +23,13 @@ void Lvgl_Display_LCD( lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_
   LCD_addWindow(area->x1, area->y1, area->x2, area->y2, ( uint16_t *)&color_p->full);
   lv_disp_flush_ready( disp_drv );
 }
+volatile uint32_t g_touch_block_until = 0;   // v13 (Thomas v44): the tap that woke the screen must not also press a button
 /*Read the touchpad*/
 void Lvgl_Touchpad_Read( lv_indev_drv_t * indev_drv, lv_indev_data_t * data )
 {
+  if ((int32_t)(g_touch_block_until - millis()) > 0) {
+    data->state = LV_INDEV_STATE_REL; touch_data.points = 0; touch_data.gesture = NONE; return;
+  }
   Touch_Read_Data();
   if (touch_data.points != 0x00) {
     data->point.x = touch_data.x;

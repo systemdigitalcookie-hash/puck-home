@@ -9,6 +9,8 @@
 
 #define LCD_WIDTH     EXAMPLE_LCD_WIDTH
 #define LCD_HEIGHT    EXAMPLE_LCD_HEIGHT
+extern volatile uint32_t g_touch_block_until;   // v13 (Thomas v44): millis() until which touches are ignored (the tap that woke the screen)
+extern uint8_t Touch_interrupts;
 #define LVGL_BUF_LEN  (LCD_WIDTH * 40)   // 40 lines per strip, 2 buffers in internal RAM
 
 #define EXAMPLE_LVGL_TICK_PERIOD_MS  10

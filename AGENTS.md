@@ -32,6 +32,15 @@ This is firmware for a Waveshare ESP32-S3-Touch-LCD-1.85B (round 360x360 touch s
 - The same `power.h` and `screen_btn.h` are in Thomas's puck. Keep them identical when changing them.
 - Version note: v11 was left free for the open pull request #5 (Wi-Fi fix, branch `v11-wifi-no-boot-portal`), which was not merged when v12 was published. That PR needs its `version.h` raised above 12 before it can release.
 
+## What's in v13 (battery / SD / button fixes ported from Thomas's puck v44 to v56; her look is unchanged)
+- **Power saver** (`power_save.h`, new, called from `loop()` as `ps_tick()`): the screen dims at half of the timeout (to a third of the brightness) and turns off at the timeout (Settings > Display, default 1 min; never while recording, updating or on USB/charger power; a tap wakes a screen that is off but not yet asleep). After 10 s untouched with nothing busy the CPU drops to 80 MHz and Wi-Fi uses max modem sleep; otherwise 160 MHz, and 240 MHz while recording, playing audio or updating. Audio codecs power down 3 s after the last sound. Wi-Fi reconnect retries back off (60 s, 2, 4, then 5 min) and pause while the screen is off. Settings > Display has the two buttons (screen timeout, Saver on/off); Settings > Battery shows a "Now:" line.
+- **Brightness** is perceptual now (`Display_ST77916.cpp`: exponential curve, slider 1..100, lowest step is 0.6% PWM duty). The old linear setting is migrated to the same real brightness (key `bright` -> `bright2`).
+- **BOOT button** (`screen_btn.h`): single press toggles the screen (now fires 300 ms after release), **double press starts/stops listening** (same as the face's Yes/No, from any screen; a toast confirms; with the screen off it lights up for 2.5 s), hold 0.8 s = face page, hold 3 s = deep sleep. `btn_double()` and `ui_toast()` are in `puck_home.ino`.
+- **Battery %** (`power.h`): load-compensated voltage, smoothed shown percent (only falls while discharging), coulomb count in the serial log. `power.h` is shared with Thomas's repo and differs only in `pw_idle_ok()` (no music player here).
+- **SD card** (`recorder.cpp`): the mount pins the CPU at 240 MHz (`rec_cpu_pin`), retries from clean pads, adds a 1 MHz fallback and keeps the exact reason a write test failed (`rec.sd`, 520 chars: stage, errno, mismatch, raw sector probe, stdio test, power note). A failed card blocks new mount tries for 30 s only (was until reboot). Settings > Storage has a scrolling message box and a **Remount SD** button; it never formats.
+- Touch: the tap that wakes the screen is swallowed (`g_touch_block_until`). Sliders have a 44 px hit height.
+- Not ported on purpose: games, music, Notion, file sharing, Tauke, Thomas's palette and fonts, and his Wi-Fi rewrite (pull request #5 is still open on the same file).
+
 ## Pages and files
 - Swipe pages: **Recorder** (left), **Face** (start page), **Clock**, **Settings** (right).
 - `recorder.cpp/.h`: microphone (ES7210) recording to WAV on the SD card (or internal flash), playback through the speaker (ES8311 + amp on GPIO9), save checks with exact error messages.
