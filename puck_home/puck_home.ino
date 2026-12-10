@@ -13,7 +13,7 @@
 #include "esp_sntp.h"
 #include "wifi_net.h"
 #include "recorder.h"
-#include "music_player.h"   // v13: SD music player engine (Settings > Music)
+#include "music_player.h"   // v13: SD music player engine (Music face)
 #include "ui_style.h"
 #include "version.h"
 #include "certs.h"
@@ -159,28 +159,41 @@ static void rtc_write_epoch(time_t e) {
   Wire.endTransmission(true);
 }
 
+// v14 (Thomas v20): set date + time by hand (Settings > Date & time): local Kuala Lumpur time -> system clock and clock chip
+static bool clock_set_local(int y, int mo, int d, int h, int mi) {
+  ensure_tz();
+  struct tm t = {}; t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = h; t.tm_min = mi; t.tm_sec = 0; t.tm_isdst = 0;
+  time_t e = mktime(&t);
+  if (e < (time_t)EPOCH_2026) return false;
+  struct timeval tvv = { e, 0 }; settimeofday(&tvv, NULL);
+  rtc_write_epoch(e);
+  return true;
+}
+
 static void fmt_dur(char *out, size_t n, uint32_t s) {
   if (s >= 3600) snprintf(out, n, "%luh%02lum", (unsigned long)(s / 3600), (unsigned long)((s % 3600) / 60));
   else snprintf(out, n, "%lum%02lus", (unsigned long)(s / 60), (unsigned long)(s % 60));
 }
 
 #include "power.h"   // v12: real battery level (BQ27220 gauge, 500 mAh profile), deep sleep, auto sleep
-#include "files_share.h"   // v13: browser page to upload songs to the SD card (Settings > Add songs)
+#include "files_share.h"   // v13: browser page to upload songs to the SD card (Settings > Files)
 
 // ================= UI (edit / extend this part to build your own app) =================
-// Pages (swipe left/right): 0 Recorder, 1 Yofu face (start: consent/listen/micoff; swipe up/down: 12:15, Kawaii, Wisp, Berry, Night), 2 Clock, 3 Settings
-static lv_obj_t *tv, *dots[4], *lbl_clock, *lbl_date, *lbl_wifi, *lbl_stat, *lbl_ver;
-#define NPAGES 4
+// Pages (swipe left/right): 0 Recorder, 1 Yofu face (start: consent/listen/micoff; swipe up/down: 12:15, Kawaii, Wisp, Berry, Night), 2 Clock, 3 Music, 4 Settings
+// v14: Music is a face (was Settings > Music); the Clock page lost its Check update button (Settings > About has it, like Thomas's puck)
+static lv_obj_t *tv, *dots[5], *lbl_clock, *lbl_date, *lbl_wifi, *lbl_ver;
+#define NPAGES 5
 #define PG_REC 0
 #define PG_FACE 1
 #define PG_CLOCK 2
-#define PG_SETTINGS 3
+#define PG_MUSIC 3
+#define PG_SETTINGS 4
 static bool ui_settled = true;   // v4: tileview at rest (not mid-swipe); slow SD/I2C work waits for this
 static bool lock_rec = false;   // no page swipes while recording / saving
 static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLLABLE); else lv_obj_add_flag(tv, LV_OBJ_FLAG_SCROLLABLE); }
 #include "recorder_ui.h"
 #include "settings_ui.h"
-#include "music_ui.h"   // v13: Settings > Music and Settings > Add songs (soft pink)
+#include "music_ui.h"   // v14: Music face (soft pink)
 #include "yofu_ui.h"
 #include "screen_btn.h"
 #include "power_save.h"   // v13: screen dim/off timeout, Power saver (CPU 160/80 MHz, Wi-Fi modem sleep), codec power-down
@@ -199,6 +212,7 @@ const char *rec_power_note() {   // v13: for the SD diagnostics (a card write ca
 static void btn_home() {
   if (rd) rd_close();                                // recording detail (stops playback)
   sub_close();                                       // Settings sub-screen, Wi-Fi picker/keyboard, mic test
+  mu_close_overlay();                                // Music track list / volume panel
   if (ru == RU_ERROR) ru_set(RU_READY);
   if (!lock_rec) {
     yofu_home();
@@ -232,6 +246,7 @@ static void btn_double() {
   } else if (rec.state == REC_FINALIZING || ru == RU_SAVING) {
     ui_toast("Still saving the last recording", C_TEXT);
   } else {
+    mu_close_overlay();                            // v14: Music panel (it sits above the pages)
     if (rd || sub) btn_home();                     // close a recording detail / Settings screen first (same as a long press)
     if (ru != RU_READY) ru_set(RU_READY);          // from Saved / error: like the Retry button
     lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);
@@ -243,6 +258,7 @@ static void btn_double() {
   if (was_off) sb_reoff_at = millis() + 2500;
 }
 
+#define CLOCK_VER_Y 70
 static void build_clock(lv_obj_t *t) {   // Li Li's clock page: big soft clock, bunny ears, hearts and a bow
   theme_bunny_ears(t, 22);
   lbl_clock = ui_label(t, T_FONT_XXL, C_TEXT, 0, "--:--");
@@ -253,16 +269,9 @@ static void build_clock(lv_obj_t *t) {   // Li Li's clock page: big soft clock, 
   lbl_wifi = ui_label(t, T_FONT_M, C_TEXT, 220, "Wi-Fi: ...");
   lv_label_set_long_mode(lbl_wifi, LV_LABEL_LONG_DOT);
   lv_obj_align(lbl_wifi, LV_ALIGN_CENTER, 0, 26);
-  lbl_stat = ui_label(t, T_FONT_M, C_GREY, 220, "");
-  lv_label_set_long_mode(lbl_stat, LV_LABEL_LONG_DOT);
-  lv_obj_align(lbl_stat, LV_ALIGN_CENTER, 0, 48);
-  lv_obj_t *b = ui_btn(t, 150, 40, "Check update", NULL);
-  lv_obj_set_style_radius(b, T_RADIUS_PILL, 0);
-  lv_obj_align(b, LV_ALIGN_CENTER, 0, 92);
-  lv_obj_add_event_cb(b, btn_cb, LV_EVENT_CLICKED, NULL);
   theme_flower(t, LV_ALIGN_CENTER, -98, 96, true); theme_flower(t, LV_ALIGN_CENTER, 98, 96, true);
   lbl_ver = ui_label(t, T_FONT_S, C_GREY, 0, "v" FW_STR);   // v12: version + battery indicator
-  lv_obj_align(lbl_ver, LV_ALIGN_CENTER, 0, 138);
+  lv_obj_align(lbl_ver, LV_ALIGN_CENTER, 0, CLOCK_VER_Y);
 }
 
 static void build_ui() {
@@ -280,14 +289,15 @@ static void build_ui() {
   lv_obj_t *t0 = lv_tileview_add_tile(tv, 0, 0, LV_DIR_RIGHT);
   lv_obj_t *t1 = lv_tileview_add_tile(tv, 1, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
   lv_obj_t *t2 = lv_tileview_add_tile(tv, 2, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
-  lv_obj_t *t3 = lv_tileview_add_tile(tv, 3, 0, LV_DIR_LEFT);
+  lv_obj_t *t3 = lv_tileview_add_tile(tv, PG_MUSIC, 0, LV_DIR_LEFT | LV_DIR_RIGHT);
+  lv_obj_t *t4 = lv_tileview_add_tile(tv, PG_SETTINGS, 0, LV_DIR_LEFT);
 
   for (int i = 0; i < NPAGES; i++) {   // page dots (created first: sub-screens hide them)
     dots[i] = lv_obj_create(lv_layer_top()); lv_obj_remove_style_all(dots[i]);
     lv_obj_set_size(dots[i], 6, 6); lv_obj_set_style_radius(dots[i], LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(dots[i], LV_OPA_COVER, 0);
     lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_align(dots[i], LV_ALIGN_TOP_MID, -21 + i * 14, 332);
+    lv_obj_align(dots[i], LV_ALIGN_TOP_MID, -28 + i * 14, 332);   // 5 dots centred
     lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);   // start page is the face: hide chrome
   }
   theme_ring();         // dotted pink border ring (theme.h)
@@ -295,7 +305,8 @@ static void build_ui() {
   ru_build(t0);         // recorder + recent recordings (recorder_ui.h)
   yofu_build(t1);
   build_clock(t2);
-  settings_build(t3);   // Sound, Microphone, Display, Storage, Wi-Fi, Battery, About (settings_ui.h)
+  mu_build(t3);         // Music face (music_ui.h)
+  settings_build(t4);   // Sound, Microphone, Display, Date & time, Storage, Files, Wi-Fi, Battery, About (settings_ui.h)
   lv_obj_set_tile_id(tv, PG_FACE, 0, LV_ANIM_OFF);
 }
 
@@ -315,7 +326,7 @@ static void clock_tick() {   // 1 Hz
   { char bb[32], vv[48]; bat_icon_text(bb, sizeof bb);   // v12: "v12   78%" (symbol + level)
     if (bb[0]) snprintf(vv, sizeof vv, "v" FW_STR "   %s", bb); else snprintf(vv, sizeof vv, "v" FW_STR);
     static char shown_v[48];
-    if (strcmp(shown_v, vv)) { strcpy(shown_v, vv); lv_label_set_text(lbl_ver, vv); lv_obj_align(lbl_ver, LV_ALIGN_CENTER, 0, 138); } }
+    if (strcmp(shown_v, vv)) { strcpy(shown_v, vv); lv_label_set_text(lbl_ver, vv); lv_obj_align(lbl_ver, LV_ALIGN_CENTER, 0, CLOCK_VER_Y); } }
 }
 
 void setup() {
@@ -338,14 +349,15 @@ void setup() {
 }
 
 void loop() {
-  static char shown_stat[96], shown_ota[96];
+  static char shown_ota[96];
   static int last_page = -1;
   static uint32_t last_fast = 0, last_ui = 0, last_slow = 0;
   sb_poll();   // v6 screen button
   uint32_t now = millis();
   int sx = lv_obj_get_scroll_x(tv);
   bool settled = sx % 360 == 0;
-  mu_bg_tick(now);   // v13: songs added over the upload page -> rescan
+  mu_bg_tick(now);   // v13: songs added over the Files page -> rescan
+  mu_tick(settled && !sb_off && sx / 360 == PG_MUSIC, !sb_off && sx > (PG_MUSIC - 1) * 360 && sx < (PG_MUSIC + 1) * 360, now);   // v14: Music face (4 Hz; scans only while it is the page on screen)
   ps_tick();   // v13: dim / auto-off, CPU frequency, Wi-Fi modem sleep, codec power-down
   pw_tick(sb_off, sb_off_t, settled, sub_kind == SET_BATTERY);   // v12: battery poll, sleep request, auto sleep, low battery
   ui_settled = settled;
@@ -376,7 +388,6 @@ void loop() {
       if (page == PG_REC && millis() - list_t > 300000) list_dirty = true;   // only re-read the SD folder if the list is stale
       if (page != PG_REC && rd) rd_close();
     }
-    if (strcmp(shown_stat, status_txt)) { snprintf(shown_stat, sizeof shown_stat, "%s", status_txt); lv_label_set_text(lbl_stat, shown_stat); }
     if (!ota_lbl) shown_ota[0] = 0;
     else if (strcmp(shown_ota, status_txt)) { snprintf(shown_ota, sizeof shown_ota, "%s", status_txt); lv_label_set_text(ota_lbl, shown_ota); }
   }

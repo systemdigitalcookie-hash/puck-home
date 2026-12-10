@@ -60,3 +60,5 @@ extern "C" bool rec_sd_recover();   // v13 (Thomas v55): music player: forget a 
 const char *rec_sd_mode();                // v13: "4-bit 20 MHz" etc. of the current mount
 uint64_t rec_free_bytes();
 uint64_t rec_total_bytes();
+bool rec_sd_info(uint64_t *card, uint64_t *total, uint64_t *freeb);   // v14: Settings > Storage SD card row
+void rec_sd_fs_text(char *o, size_t n);

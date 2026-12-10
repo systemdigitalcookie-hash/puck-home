@@ -879,3 +879,16 @@ void talk_play_stop() { tp_stop = true; }
 
 uint64_t rec_free_bytes() { return store ? g_free_cache : 0; }    // v16: cached (refreshed on mount, record start, save, delete)
 uint64_t rec_total_bytes() { return store ? g_total_cache : 0; }
+// v14 (Thomas v34/v35): Settings > Storage "SD card" row, read from the card itself. Size/free are re-read every 10 s; false with no card (rec.sd says why).
+bool rec_sd_info(uint64_t *card, uint64_t *total, uint64_t *freeb) {
+  static uint32_t t = 0; static uint64_t tot = 0, fr = 0; static bool was = false;
+  if (!sd_ok) { was = false; return false; }
+  if (!was || !t || millis() - t > 10000) { t = millis(); if (!sd_space(&tot, &fr)) tot = fr = 0; was = true; }
+  *card = SD_MMC.cardSize(); *total = tot; *freeb = fr;
+  return true;
+}
+// card mounted but its free space cannot be read: say why (FatFs error) and what to do
+void rec_sd_fs_text(char *o, size_t n) {
+  if (sd_fr == 0) { o[0] = 0; return; }
+  snprintf(o, n, "FAT %s (%d) - check card on a PC", fr_text(sd_fr), (int)sd_fr);
+}

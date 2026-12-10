@@ -2,11 +2,12 @@
 
 A tiny starter firmware for the **Waveshare ESP32-S3-Touch-LCD-1.85B** (a round 1.85" touch screen with a speaker, microphone and Wi-Fi).
 
-Swipe left/right between four pages:
+Swipe left/right between five pages:
 - **Recorder**: tap to record, Pause/Resume, Stop. It saves WAV files to the microSD card, or internal flash if there's no card. Recent recordings are listed below. Tap one to play, pause or delete it.
 - **Yofu face** (start page): "Can I listen?" with Yes / No. Yes starts a real recording on the Listening face; a 1.5 s hold, No, or stopping from anywhere shows Mic off for about 1.5 s, then returns to consent (double-tap Mic off during that moment to listen again). Swipe up or down to cycle Consent/Listening, a demo clock fixed at 12:15 PM, then Kawaii, Wisp, Berry and Night Mode. On a character, tap to change the expression.
-- **Clock**: a big clock in Malaysia time (MYT, UTC+8), with the Wi-Fi status, a Check update button and the version.
-- **Settings**: Sound (volume, test speaker), Microphone (gain, level meter, 3 s mic test), Display (brightness), Storage (where recordings go, free space, recording time left, count), Wi-Fi (pick a network, saved networks), Battery, and About (version, Check update).
+- **Clock**: a big clock in Malaysia time (MYT, UTC+8), with the Wi-Fi status and the version.
+- **Music**: plays MP3 and WAV songs from the SD card (song name, seek bar, previous / play / next, shuffle, repeat, volume, track list). With no songs yet it shows an **Add songs** button that opens Settings > Files.
+- **Settings** (same list as Thomas's puck, without Notion): Sound (volume, test speaker), Microphone (gain, level meter, 3 s mic test), Display (brightness, screen timeout), Date & time (set by hand), Storage (recordings, SD card, memory, Remount SD), Files (share songs over Wi-Fi), Wi-Fi (pick a network, saved networks), Battery (level, sleep, Saver) and About (version, Check update).
 
 It **updates itself over Wi-Fi** from this repo's GitHub releases. No passwords are stored in the code.
 
@@ -28,7 +29,7 @@ It's a clean base. You can ask an AI coding tool to build apps on top of it, and
 2. Choose your home Wi-Fi, enter the password and save. That network is also added to the saved list.
 
 ## 3. Updates
-The puck checks for a newer version when it starts, and whenever you tap **Check update**. If the newest release has a higher number than the puck's version, it downloads `firmware.bin`, installs it and restarts. The face is the start page, so swipe right once to the Clock page for that button (it is also under Settings > About).
+The puck checks for a newer version when it starts, and whenever you tap **Check update**. If the newest release has a higher number than the puck's version, it downloads `firmware.bin`, installs it and restarts. The button is under Settings > About.
 
 ## 4. Build your own app with AI
 The pages are built in `build_ui()` in `puck_home/puck_home.ino` and refreshed in `loop()`. The Recorder is in `recorder_ui.h` and Settings in `settings_ui.h`. `AGENTS.md` lists every file.
@@ -89,6 +90,7 @@ Waveshare's wiki and example code: <https://github.com/waveshareteam/ESP32-S3-To
 - If updates stop working years from now, the HTTPS root certificates in `certs.h` may have expired. Ask an AI to refresh them.
 
 ## Changes
+- **v14**: Music is its own swipe page (between Clock and Settings) instead of a Settings row. The Clock page no longer has a Check update button (it lives under Settings > About). Settings now has the same list as Thomas's puck: Sound, Microphone, Display, Date & time, Storage, Files, Wi-Fi, Battery, About (the Add songs page became Files). Every Settings button has a 44 px tap area and sits inside the round panel's safe circle. Same partition layout.
 - **v13**: Music player (Settings > Music: MP3/WAV from the SD card, shuffle, repeat, volume, track list) and Settings > Add songs (upload songs from a phone browser over Wi-Fi). Better battery life (power saver, perceptual brightness, BOOT double press = start/stop listening), a sturdier SD card mount with a Remount SD button, a more reliable Wi-Fi connect (non-blocking setup hotspot, scan diagnostics, fix from PR #5) and a more reliable Check update. Same partition layout, still under 3 MB. The music decoder is minimp3 (public domain, CC0).
 - **v10**: OTA/TLS uses PSRAM for mbedTLS and LVGL widget memory, so Check update works on the device (v8/v9 ran out of internal RAM: tls -32512, ~30K). URLs, certs and the update flow are unchanged. A puck already on v8 cannot self-update and needs a one-time USB flash of this merged.bin.
 - **v9**: Character faces on the Yofu tile (Kawaii — the original v5–v7 plush face — plus Wisp, Berry and Night Mode; 4 expressions each). Swipe up/down cycles Consent/Listening, the 12:15 demo clock, then the characters; tap changes the expression. When recording stops, Mic off shows for about 1.5 s and then returns to "Can I listen?". OTA and Wi-Fi are unchanged.

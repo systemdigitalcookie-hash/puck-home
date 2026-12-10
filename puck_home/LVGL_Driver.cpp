@@ -23,6 +23,16 @@ void Lvgl_Display_LCD( lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_
   LCD_addWindow(area->x1, area->y1, area->x2, area->y2, ( uint16_t *)&color_p->full);
   lv_disp_flush_ready( disp_drv );
 }
+// v14 (Thomas v30/v45): the CST816 reads edge touches too far inward (and loses the outermost ~10 px of the round panel). Past EDGE_K px from the
+// centre on an axis the coordinate is stretched outward by 1.25x, clamped to the panel; inside that zone nothing moves, so buttons in the middle stay exact.
+// Monotonic and continuous, so it cannot make a control unreachable; rim taps stay unreliable, so controls still follow the 150 px safe-circle rule.
+#define EDGE_K 100
+static inline int edge_out(int v) {
+  int d = v - 180, a = d < 0 ? -d : d;
+  if (a > EDGE_K) a = EDGE_K + ((a - EDGE_K) * 5) / 4;
+  if (a > 179) a = 179;
+  return 180 + (d < 0 ? -a : a);
+}
 volatile uint32_t g_touch_block_until = 0;   // v13 (Thomas v44): the tap that woke the screen must not also press a button
 /*Read the touchpad*/
 void Lvgl_Touchpad_Read( lv_indev_drv_t * indev_drv, lv_indev_data_t * data )
@@ -32,8 +42,8 @@ void Lvgl_Touchpad_Read( lv_indev_drv_t * indev_drv, lv_indev_data_t * data )
   }
   Touch_Read_Data();
   if (touch_data.points != 0x00) {
-    data->point.x = touch_data.x;
-    data->point.y = touch_data.y;
+    data->point.x = edge_out(touch_data.x);
+    data->point.y = edge_out(touch_data.y);
     data->state = LV_INDEV_STATE_PR;
     // printf("LVGL : X=%u Y=%u points=%d\r\n",  touch_data.x , touch_data.y,touch_data.points);
   } else {
