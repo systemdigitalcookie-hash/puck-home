@@ -219,7 +219,7 @@ static void pw_before_sleep() {
 }
 // v13: busy = an update is running, a phone is on the Wi-Fi setup hotspot, or the upload page is open: no CPU drop, no Wi-Fi modem sleep (the owners manage it), no auto sleep
 static bool pw_deep_extras() { extern bool ps_saver_on(); return ps_saver_on(); }   // v16 (Thomas v59): Saver off = the old deep sleep (no pin parking, VDD_SPI on)
-static bool pw_busy() { return plab_on || ota_active || wn_portal_client() || fs_active(); }
+static bool pw_busy() { return plab_on || ota_active || wn_portal_client() || fs_active() || sb_raw || sb_level || sb_pend; }
 const char *rec_power_note() {   // v13: for the SD diagnostics (a card write can fail when the supply sags)
   static char b[40];
   if (!g_bat.ok || !g_bat.present) snprintf(b, sizeof b, "power: USB, no battery"); else snprintf(b, sizeof b, "power: %.2fV %+dmA %s", g_bat.mv / 1000.f, g_bat.ma, g_bat.charging ? "chg" : g_bat.usb ? "usb" : "batt");
