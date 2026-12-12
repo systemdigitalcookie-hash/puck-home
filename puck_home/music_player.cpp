@@ -357,6 +357,9 @@ static void audio_session() {   // one playback session (was the whole task befo
   while (true) {
     int why = play_track(idx, st, &last_save);
     st = 0;
+    // v57: a track that "ended" without producing a single audio frame (corrupt file, a card that reads zeros) used to count as a normal end, so with
+    // repeat on the worker looped over the list at full speed for ever (CPU 240 MHz, SD reads, no deep sleep). It is an error now: 3 in a row stop the session.
+    if (why == T_END && dec_frames == 0) { char m[72]; snprintf(m, sizeof m, "No audio in %.40s", trk[idx].name); set_fail(m); why = T_ERR; }
     if (why == T_QUIT) break;
     if (why == T_ERR) {
       if (++fails >= 3) { if (!mus.msg[0]) set_fail("Can't play these files"); break; }
@@ -535,6 +538,7 @@ void music_cycle_repeat() {
   music_save_state();
 }
 bool music_active() { return running && !quit_req; }
+bool music_scanning() { return scan_busy; }   // v60: library scan reading the SD card (blocks light sleep)
 
 // v55: one line for Settings > Storage: is the audio worker held, and why the last Play failed
 void music_diag(char *o, size_t n) {

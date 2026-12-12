@@ -29,7 +29,7 @@ static void settings_load() {   // call before rec_init() so the mic gain applie
 static void settings_save_int(const char *k, int v) { Preferences p; if (p.begin("puck", false)) { p.putInt(k, v); p.end(); } }
 
 // ---------- list ----------
-enum { SET_SOUND = 0, SET_MIC, SET_DISPLAY, SET_CLOCK, SET_STORAGE, SET_FILES, SET_WIFI, SET_BATTERY, SET_ABOUT, SET_N };   // v14: Thomas's order (no Notion)
+enum { SET_SOUND = 0, SET_MIC, SET_DISPLAY, SET_CLOCK, SET_STORAGE, SET_FILES, SET_WIFI, SET_BATTERY, SET_ABOUT, SET_N, SET_PLAB, SET_PSX };   // v14: Thomas's order (no Notion); v16: SET_PLAB (Power lab button) and SET_PSX (long-press Saver) open from Battery, not listed
 static const char *SET_TITLE[SET_N] = {"Sound", "Microphone", "Display", "Date & time", "Storage", "Files", "Wi-Fi", "Battery", "About"};
 static const char *SET_ICON[SET_N] = {LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_AUDIO, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_BELL, LV_SYMBOL_SD_CARD, LV_SYMBOL_DIRECTORY, LV_SYMBOL_WIFI, LV_SYMBOL_BATTERY_FULL, LV_SYMBOL_SETTINGS};
 static lv_obj_t *set_sum[SET_N];
@@ -112,7 +112,7 @@ static void sub_close() {
   mt_state = 0;
   if (sub_kind == SET_WIFI) wf_close();
   if (sub_kind == SET_FILES && (fs_on || fs_req == 1)) fs_req = 2;   // the sharing page only lives while this screen is open
-  lv_obj_del_async(sub); sub = NULL; st_sc = NULL; sub_kind = -1; ota_lbl = NULL; sub_slider = sub_bar = sub_hint = sub_lbl = NULL;
+  lv_obj_del_async(sub); sub = NULL; st_sc = NULL; plab_closed(); psx_closed(); sub_kind = -1; ota_lbl = NULL; sub_slider = sub_bar = sub_hint = sub_lbl = NULL;
   for (int i = 0; i < NPAGES; i++) lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
 }
 static void sub_back_cb(lv_event_t *e) { sub_close(); }
@@ -224,6 +224,11 @@ static void ps_now_text(char *o, size_t n); static void ps_cycle_screen(); stati
 static void ps_scr_cb(lv_event_t *e) { ps_cycle_screen(); lv_label_set_text((lv_obj_t *)lv_event_get_user_data(e), ps_screen_text()); }
 static void ps_saver_cb(lv_event_t *e) { ps_toggle_saver(); lv_label_set_text((lv_obj_t *)lv_event_get_user_data(e), ps_saver_text()); }
 static void pw_sleep_cb(lv_event_t *e) { pw_request_sleep("Settings > Battery"); }   // handled in loop() by pw_tick()
+static void sub_open(int kind);
+static void plab_open_cb(lv_event_t *e) { sub_close(); sub_open(SET_PLAB); }   // v16
+static void psx_open_cb(lv_event_t *e) { sub_close(); sub_open(SET_PSX); }     // v16: long-press "Saver"
+static void psx_cb(lv_event_t *e) { ps_toggle_psx(1 << (int)(intptr_t)lv_event_get_user_data(e)); psx_update(ps_psx_get()); }
+static void ps_poff_cb(lv_event_t *e) { ps_cycle_poff(); lv_label_set_text((lv_obj_t *)lv_event_get_user_data(e), ps_poff_text()); }
 static void pw_auto_cb(lv_event_t *e) { pw_cycle_auto(); lv_label_set_text((lv_obj_t *)lv_event_get_user_data(e), pw_auto_text()); }
 // ---------- Date & time: tap a field, then - / + (hold to run); written to the system clock and the RTC chip ----------
 // Same function as Thomas's page (set date and time by hand), laid out for the round panel: five field chips (>= 44 px) and two 80x44 step buttons, all inside the 150 px circle.
@@ -362,13 +367,18 @@ static void sub_refresh() {   // 1 Hz live values
       snprintf(b, sizeof b, "%+d mA (avg %+d)", g_bat.ma, g_bat.avg_ma); ui_set_text(sub_val[1], b);
     } else { ui_set_text(sub_val[0], g_bat.ok ? "None" : "--"); ui_set_text(sub_val[1], "-"); }
     bat_state_text(b, sizeof b); ui_set_text(sub_val[2], b);
-    if (sub_hint) {   // our own count since unplugging, to compare against the % drop; + what is running now
-      char h[160], nw[72]; ps_now_text(nw, sizeof nw);
-      bool prof_ok = !strcmp(g_bat_prof, "gauge: 500 mAh OK");
-      if (g_bat_dis_ms > 60000) snprintf(h, sizeof h, "Used %.0f mAh in %lu min (avg %.0f mA)\n%s%s%s", g_bat_used_mah, (unsigned long)(g_bat_dis_ms / 60000), g_bat_used_mah * 3600000.0f / g_bat_dis_ms, nw, prof_ok ? "" : "\n", prof_ok ? "" : g_bat_prof);
-      else snprintf(h, sizeof h, "%s%s%s", nw, prof_ok ? "" : "\n", prof_ok ? "" : g_bat_prof);
+    if (sub_hint) {   // v16 (Thomas v57/v58): since-unplug drain + hours left, last-hour drain, then what keeps it from deep sleep (or what runs now)
+      char h[200], hr[96], nw[72]; ps_hour_text(hr, sizeof hr);
+      const char *blk = ps_block_reason();
+      if (strcmp(g_bat_prof, "gauge: 500 mAh OK")) snprintf(nw, sizeof nw, "%s", g_bat_prof);
+      else if (ps_storm_on()) snprintf(nw, sizeof nw, "Tap-wake off: wake storm (use BOOT)");
+      else if (blk[0]) snprintf(nw, sizeof nw, "Blocks sleep: %s", blk); else ps_now_text(nw, sizeof nw);
+      char el1[64]; el_line(el1, sizeof el1); char *nl = strchr(hr, '\n'); if (nl) *nl = 0;
+      snprintf(h, sizeof h, "%s\n%s\n%s", el1, hr, nw);
       ui_set_text(sub_hint, h);
     }
+  } else if (sub_kind == SET_PLAB) {
+    plab_refresh();
   } else if (sub_kind == SET_ABOUT) {
     if (WiFi.status() == WL_CONNECTED) { int r = WiFi.RSSI(); snprintf(b, sizeof b, "%d dBm (%s)", r, rssi_word(r)); } else snprintf(b, sizeof b, "not connected");
     ui_set_text(sub_val[3], b);
@@ -405,7 +415,7 @@ static void sub_open(int kind) {
   lv_obj_set_style_radius(bk, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_border_width(bk, 0, 0);
   lv_obj_align(bk, LV_ALIGN_TOP_MID, -92, 22); lv_obj_set_ext_click_area(bk, 10);
   lv_obj_add_event_cb(bk, sub_back_cb, LV_EVENT_CLICKED, NULL);
-  lv_obj_t *ti = ui_title(sub, SET_TITLE[kind]);
+  lv_obj_t *ti = ui_title(sub, kind == SET_PLAB ? "Power lab" : kind == SET_PSX ? "Saver details" : SET_TITLE[kind]);
   lv_obj_align(ti, LV_ALIGN_TOP_MID, 0, 28);
   ui_divider(sub, 220, 62);
   char b[48];
@@ -457,11 +467,17 @@ static void sub_open(int kind) {
       break;
     case SET_BATTERY:   // 3 rows + 2x2 buttons, all inside the 150 px safe circle (buttons 104x40 + 4 px ext. click area = 112x48 hit area)
       kv_row(0, "Level"); kv_row(1, "Current"); kv_row(2, "State");
-      { lv_obj_t *t = btn44(sub, 104, 40, "Sleep now", NULL, pw_sleep_cb, NULL); lv_obj_align(t, LV_ALIGN_TOP_MID, -56, 186); lv_obj_set_ext_click_area(t, 4); }
+      { lv_obj_t *t = btn44(sub, 104, 40, "Power lab", NULL, plab_open_cb, NULL); lv_obj_align(t, LV_ALIGN_TOP_MID, -56, 186); lv_obj_set_ext_click_area(t, 4); }   // v16: was "Sleep now" (BOOT held 3 s still sleeps)
       { lv_obj_t *l = NULL; lv_obj_t *t = btn44(sub, 104, 40, pw_auto_text(), &l, NULL, NULL); lv_obj_align(t, LV_ALIGN_TOP_MID, 56, 186); lv_obj_set_ext_click_area(t, 4); lv_obj_add_event_cb(t, pw_auto_cb, LV_EVENT_CLICKED, l); }
-      { lv_obj_t *l = NULL; lv_obj_t *t = btn44(sub, 104, 40, ps_saver_text(), &l, NULL, NULL); lv_obj_align(t, LV_ALIGN_TOP_MID, -56, 234); lv_obj_set_ext_click_area(t, 4); lv_obj_add_event_cb(t, ps_saver_cb, LV_EVENT_CLICKED, l); }
-      { lv_obj_t *l = NULL; lv_obj_t *t = btn44(sub, 104, 40, ps_screen_text(), &l, NULL, NULL); lv_obj_align(t, LV_ALIGN_TOP_MID, 56, 234); lv_obj_set_ext_click_area(t, 4); lv_obj_add_event_cb(t, ps_scr_cb, LV_EVENT_CLICKED, l); }
+      { lv_obj_t *l = NULL; lv_obj_t *t = btn44(sub, 104, 40, ps_saver_text(), &l, NULL, NULL); lv_obj_align(t, LV_ALIGN_TOP_MID, -56, 234); lv_obj_set_ext_click_area(t, 4); lv_obj_add_event_cb(t, ps_saver_cb, LV_EVENT_SHORT_CLICKED, l); lv_obj_add_event_cb(t, psx_open_cb, LV_EVENT_LONG_PRESSED, NULL); }   // v16: long-press = Saver details
+      { lv_obj_t *l = NULL; lv_obj_t *t = btn44(sub, 104, 40, ps_poff_text(), &l, NULL, NULL); lv_obj_align(t, LV_ALIGN_TOP_MID, 56, 234); lv_obj_set_ext_click_area(t, 4); lv_obj_add_event_cb(t, ps_poff_cb, LV_EVENT_CLICKED, l); }   // v16: idle power-off (the screen timeout stays in Settings > Display)
       sub_hint = ui_label(sub, &lv_font_montserrat_12, C_GREY, 200, g_bat_prof); lv_obj_align(sub_hint, LV_ALIGN_TOP_MID, 0, 281);
+      break;
+    case SET_PLAB:   // v16
+      plab_build(sub);
+      break;
+    case SET_PSX:    // v16
+      psx_build(sub, ps_psx_get(), ps_master_on(), psx_cb);
       break;
     case SET_ABOUT:
       kv_row(0, "Firmware"); kv_row(1, "Built"); kv_row(2, "Device"); kv_row(3, "Wi-Fi signal");

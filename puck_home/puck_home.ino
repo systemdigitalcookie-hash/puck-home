@@ -196,20 +196,30 @@ static bool ui_settled = true;   // v4: tileview at rest (not mid-swipe); slow S
 static bool lock_rec = false;   // no page swipes while recording / saving
 static void nav_apply() { if (lock_rec) lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLLABLE); else lv_obj_add_flag(tv, LV_OBJ_FLAG_SCROLLABLE); }
 #include "recorder_ui.h"
+static volatile bool plab_on = false;   // v16 (Thomas v58): power lab running (power_lab.h)
+static void plab_build(lv_obj_t *parent); static void plab_refresh(); static void plab_closed(); static void el_line(char *o, size_t n); static void el_sleep(); static void el_tick(uint32_t now);
+static void ps_hour_text(char *o, size_t n); static const char *ps_block_reason(); static void ps_cycle_poff(); static const char *ps_poff_text();   // power_save.h (v16)
+#include "psx_ui.h"     // v16 (Thomas v60): Power saver details page
+static int ps_psx_get(); static bool ps_master_on(); static bool ps_storm_on(); static void ps_toggle_psx(int bit);   // power_save.h (v16)
 #include "settings_ui.h"
 #include "music_ui.h"   // v14: Music face (soft pink)
 #include "yofu_ui.h"
 #include "notes_ui.h"
 #include "mood_ui.h"
 #include "screen_btn.h"
+#include "power_lab.h"    // v16 (Thomas v58): power lab + energy log since unplug
 #include "power_save.h"   // v13: screen dim/off timeout, Power saver (CPU 160/80 MHz, Wi-Fi modem sleep), codec power-down
 
 // v6 screen button (BOOT): short press = screen off/on, long press = close whatever is open and go to the face page
 static void btn_before_off() {}
 // v12 deep sleep hooks (power.h): a recording is stopped and saved by pw_sleep_now(); nothing else needs closing
-static void pw_before_sleep() {}
+static void pw_before_sleep() {
+  ps_touch_on();   // v16 (Thomas v61): power.h sends the touch chip its deep-sleep command; an auto-sleeping chip would not hear it
+  el_sleep();      // v16 (Thomas v58): energy log: deep sleep starts now (mAh is measured at the next wake)
+}
 // v13: busy = an update is running, a phone is on the Wi-Fi setup hotspot, or the upload page is open: no CPU drop, no Wi-Fi modem sleep (the owners manage it), no auto sleep
-static bool pw_busy() { return ota_active || wn_portal_client() || fs_active(); }
+static bool pw_deep_extras() { extern bool ps_saver_on(); return ps_saver_on(); }   // v16 (Thomas v59): Saver off = the old deep sleep (no pin parking, VDD_SPI on)
+static bool pw_busy() { return plab_on || ota_active || wn_portal_client() || fs_active(); }
 const char *rec_power_note() {   // v13: for the SD diagnostics (a card write can fail when the supply sags)
   static char b[40];
   if (!g_bat.ok || !g_bat.present) snprintf(b, sizeof b, "power: USB, no battery"); else snprintf(b, sizeof b, "power: %.2fV %+dmA %s", g_bat.mv / 1000.f, g_bat.ma, g_bat.charging ? "chg" : g_bat.usb ? "usb" : "batt");
@@ -328,6 +338,9 @@ void setup() {
   pw_load();
   ps_load();         // v13: screen timeout + Power saver
   bat_gauge_init(); bat_poll(); delay(30); bat_poll();   // v12: set the gauge to 500 mAh once if needed, first readings
+  el_boot();   // v16 (Thomas v58): energy log (adds the deep sleep that just ended)
+  { bool bo = esp_reset_reason() == ESP_RST_BROWNOUT;   // v16 (Thomas v61): flat battery at boot -> straight back to deep sleep (no Wi-Fi start, no brownout loop)
+    if (lowbat_boot(g_bat.ok, g_bat.present, g_bat.charging, g_bat.usb, g_bat.mv_oc, PW_LOW_MV, bo)) pw_sleep_now(bo ? "brownout, battery low" : "battery low at boot", true, "Battery low - charge me"); }
   xTaskCreate(net_task, "net", 16384, NULL, 1, NULL);   // v13: 16 KB (was 12 KB; also PR #5)
 }
 
@@ -335,6 +348,8 @@ void loop() {
   static char shown_ota[96];
   static int last_page = -1;
   static uint32_t last_fast = 0, last_ui = 0, last_slow = 0;
+  if (plab_on && digitalRead(0) == LOW) { plab_abort(); sb_armed = false; }   // v16: BOOT stops the power lab (the press is swallowed)
+  plab_tick();
   sb_poll();   // v6 screen button
   uint32_t now = millis();
   int sx = lv_obj_get_scroll_x(tv);
@@ -342,6 +357,7 @@ void loop() {
   mu_bg_tick(now);   // v13: songs added over the Files page -> rescan
   mu_tick(settled && !sb_off && sx / 360 == PG_MUSIC, !sb_off && sx > (PG_MUSIC - 1) * 360 && sx < (PG_MUSIC + 1) * 360, now);   // v14: Music face (4 Hz; scans only while it is the page on screen)
   ps_tick();   // v13: dim / auto-off, CPU frequency, Wi-Fi modem sleep, codec power-down
+  ps_lv_periods();   // v16 (Thomas v60): calm LVGL periods, restored on the first touch
   pw_tick(sb_off, sb_off_t, settled, sub_kind == SET_BATTERY);   // v12: battery poll, sleep request, auto sleep, low battery
   ui_settled = settled;
   static bool want_slow = false;
@@ -383,5 +399,6 @@ void loop() {
     sub_refresh();
   }
   if (!sb_off) Lvgl_Loop();   // v6: screen off -> no LVGL redraw and no touch reads
-  vTaskDelay(pdMS_TO_TICKS(sb_off ? 20 : (ps_quiet_now ? 10 : 5)));   // v13 (Thomas v55): screen off 20 ms (BOOT debounce is 30), untouched + idle 10 ms
+  if (!ps_light_sleep())   // v16 (Thomas v59-v61): light sleep when the screen is off and everything is idle
+  vTaskDelay(pdMS_TO_TICKS(sb_off ? 20 : (ps_quiet_now ? (psx(PSX_CALM) && !lv_anim_count_running() ? 20 : 10) : 5)));   // v16: 20 ms on a calm static face   // v13 (Thomas v55): screen off 20 ms (BOOT debounce is 30), untouched + idle 10 ms
 }

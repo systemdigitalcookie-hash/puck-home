@@ -1,3 +1,3 @@
 #ifndef FW_VERSION
-#define FW_VERSION 15
+#define FW_VERSION 16
 #endif
