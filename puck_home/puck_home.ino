@@ -118,11 +118,13 @@ static volatile bool fs_on = false;   // the upload page is up
 static void fs_service();             // files_share.h
 static bool fs_active();
 static bool fs_hot();
+static volatile bool pw_down = false, pw_net_parked = false;   // v19 (Thomas v64): power.h pw_sleep_now() asks net_task to park before Wi-Fi goes down
 static void net_task(void *) {
   // saved networks first (strongest in range), WiFiManager portal "Puck-Home-Setup" only as the fallback (non-blocking since v13; not at all on a blank NVS)
   bool online = wn_boot(AP_NAME, status_txt, sizeof status_txt);
   if (online) { wn_time_once(); snprintf(status_txt, sizeof status_txt, "Online"); check_update(); }   // check on boot
   for (;;) {
+    if (pw_down) { pw_net_parked = true; for (;;) vTaskDelay(pdMS_TO_TICKS(1000)); }   // v19: deep sleep coming, never touch Wi-Fi again
     if (wn_service()) { snprintf(status_txt, sizeof status_txt, "Online"); }            // Wi-Fi picker requests
     if (want_check) { want_check = false; check_update(); }                              // button
     fs_service();   // v13: song upload page
@@ -393,6 +395,7 @@ void loop() {
       if (page != PG_REC && rd) rd_close();
     }
     if (!ota_lbl) shown_ota[0] = 0;
+    else if (ota_crash_pending) { ota_crash_pending = false; snprintf(shown_ota, sizeof shown_ota, "%s", status_txt); lv_label_set_text(ota_lbl, g_cd_full); }   // v19: last crash details until the status changes
     else if (strcmp(shown_ota, status_txt)) { snprintf(shown_ota, sizeof shown_ota, "%s", status_txt); lv_label_set_text(ota_lbl, shown_ota); }
   }
   if (now - last_slow >= 1000 || (want_slow && settled)) {
