@@ -324,6 +324,7 @@ static void clock_tick() {   // 1 Hz: keep the RTC in sync when SNTP has a fix
 
 void setup() {
   pw_boot();   // v12: release the pins the last deep sleep held (backlight etc.)
+  rr_boot();   // v63: reset reason + uptime before it (RTC memory), toast + Settings > About "Last restart"
   Serial.begin(115200);
   mem_ps_init_tls();   // before any TLS (boot check runs after build_ui)
   I2C_Init(); Backlight_Init(); LCD_Init(); Lvgl_Init();
@@ -341,6 +342,7 @@ void setup() {
   el_boot();   // v16 (Thomas v58): energy log (adds the deep sleep that just ended)
   { bool bo = esp_reset_reason() == ESP_RST_BROWNOUT;   // v16 (Thomas v61): flat battery at boot -> straight back to deep sleep (no Wi-Fi start, no brownout loop)
     if (lowbat_boot(g_bat.ok, g_bat.present, g_bat.charging, g_bat.usb, g_bat.mv_oc, PW_LOW_MV, bo)) pw_sleep_now(bo ? "brownout, battery low" : "battery low at boot", true, "Battery low - charge me"); }
+  if (g_rst_show) ui_toast(g_rst_toast, g_rst_is_bad ? C_HOT : C_TEXT);   // v63
   xTaskCreate(net_task, "net", 16384, NULL, 1, NULL);   // v13: 16 KB (was 12 KB; also PR #5)
 }
 
@@ -350,6 +352,7 @@ void loop() {
   static uint32_t last_fast = 0, last_ui = 0, last_slow = 0;
   if (plab_on && digitalRead(0) == LOW) { plab_abort(); sb_armed = false; }   // v16: BOOT stops the power lab (the press is swallowed)
   plab_tick();
+  rr_tick();   // v63
   sb_poll();   // v6 screen button
   uint32_t now = millis();
   int sx = lv_obj_get_scroll_x(tv);
